@@ -109,24 +109,23 @@ function generateTerrainLevels(
   const levels = new Uint8Array(width * height);
   const centerX = (width - 1) / 2;
   const centerZ = (height - 1) / 2;
-  const candidates: number[] = [];
-  for (let z = 1; z < height - 1; z += 1) {
-    for (let x = 1; x < width - 1; x += 1) {
-      const index = cellIndex(x, z, width);
-      if (!baseLand[index] || blockedCells.has(index) || Math.hypot(x - centerX, z - centerZ) < 1.6) continue;
-      const landNeighbors = DIRECTIONS.filter(
-        (direction) => baseLand[cellIndex(x + direction.x, z + direction.z, width)] !== 0,
-      ).length;
-      if (landNeighbors >= 3) candidates.push(index);
-    }
-  }
-  candidates.sort((a, b) => hashCoordinates(a, worldSeed, 0x7135) - hashCoordinates(b, worldSeed, 0x7135));
-  const targetSize = 4 + Math.floor(hashUnit(worldSeed, 17, 0xa731) * 5);
-  let plateau = new Set<number>();
+  const clusters: Set<number>[] = [];
+  const occupied = new Set<number>();
 
-  for (const candidate of candidates) {
-    const selected = new Set<number>([candidate]);
-    let viable: Set<number> | undefined;
+  const isNearOccupied = (index: number): boolean => {
+    if (occupied.has(index)) return true;
+    const x = index % width;
+    const z = Math.floor(index / width);
+    return DIRECTIONS.some((direction) => occupied.has(cellIndex(x + direction.x, z + direction.z, width)));
+  };
+
+  const growCluster = (
+    anchor: number,
+    allowed: ReadonlySet<number>,
+    targetSize: number,
+    salt: number,
+  ): Set<number> => {
+    const selected = new Set<number>([anchor]);
     while (selected.size < targetSize) {
       const frontier = new Set<number>();
       for (const current of selected) {
@@ -134,26 +133,80 @@ function generateTerrainLevels(
         const z = Math.floor(current / width);
         for (const direction of DIRECTIONS) {
           const neighbor = cellIndex(x + direction.x, z + direction.z, width);
-          if (!selected.has(neighbor) && candidates.includes(neighbor)) frontier.add(neighbor);
+          if (allowed.has(neighbor) && !selected.has(neighbor) && !isNearOccupied(neighbor)) frontier.add(neighbor);
         }
       }
       if (frontier.size === 0) break;
       const next = [...frontier].sort(
-        (a, b) => hashCoordinates(a, worldSeed ^ selected.size * 7919, 0x29d3) - hashCoordinates(b, worldSeed ^ selected.size * 7919, 0x29d3),
+        (a, b) => hashCoordinates(a, worldSeed ^ salt ^ selected.size * 7919, 0x29d3)
+          - hashCoordinates(b, worldSeed ^ salt ^ selected.size * 7919, 0x29d3),
       )[0];
       selected.add(next);
-      if (selected.size >= 4 && groundRemainsConnected(baseLand, selected, width, height)) viable = new Set(selected);
     }
-    if (viable) {
-      plateau = viable;
-      break;
+    return selected;
+  };
+
+  const baseCandidates = new Set<number>();
+  for (let z = 1; z < height - 1; z += 1) {
+    for (let x = 1; x < width - 1; x += 1) {
+      const index = cellIndex(x, z, width);
+      if (!baseLand[index] || blockedCells.has(index) || Math.hypot(x - centerX, z - centerZ) < 1.4) continue;
+      const landNeighbors = DIRECTIONS.filter(
+        (direction) => baseLand[cellIndex(x + direction.x, z + direction.z, width)] !== 0,
+      ).length;
+      if (landNeighbors >= 2) baseCandidates.add(index);
     }
   }
 
-  for (const index of plateau) levels[index] = 1;
-  if (plateau.size > 0 && hashUnit(worldSeed, plateau.size, 0x993d) < 0.34) {
-    const targetTopSize = Math.min(plateau.size, 1 + Math.floor(hashUnit(worldSeed, 23, 0x44af) * 3));
-    const first = [...plateau].sort((a, b) => hashCoordinates(a, worldSeed, 0x1bc7) - hashCoordinates(b, worldSeed, 0x1bc7))[0];
+  for (let feature = 0; feature < 2; feature += 1) {
+    const anchors = [...baseCandidates]
+      .filter((index) => !isNearOccupied(index))
+      .sort((a, b) => hashCoordinates(a, worldSeed ^ feature * 3571, 0x7135)
+        - hashCoordinates(b, worldSeed ^ feature * 3571, 0x7135));
+    let accepted: Set<number> | undefined;
+    for (const anchor of anchors) {
+      const targetSize = 3 + Math.floor(hashUnit(worldSeed, feature, 0xa731) * 4);
+      const candidate = growCluster(anchor, baseCandidates, targetSize, feature * 101);
+      const combined = new Set([...occupied, ...candidate]);
+      if (candidate.size >= 3 && groundRemainsConnected(baseLand, combined, width, height)) {
+        accepted = candidate;
+        break;
+      }
+    }
+    if (!accepted) continue;
+    clusters.push(accepted);
+    for (const index of accepted) occupied.add(index);
+  }
+
+  const latentCandidates = new Set<number>();
+  for (let z = 2; z < height - 2; z += 1) {
+    for (let x = 2; x < width - 2; x += 1) {
+      const index = cellIndex(x, z, width);
+      const distance = Math.hypot(x - centerX, z - centerZ);
+      if (distance >= 5 && distance <= 16 && !blockedCells.has(index)) latentCandidates.add(index);
+    }
+  }
+  for (let feature = 0; feature < 6; feature += 1) {
+    const anchors = [...latentCandidates]
+      .filter((index) => !isNearOccupied(index))
+      .sort((a, b) => hashCoordinates(a, worldSeed ^ feature * 6151, 0xb159)
+        - hashCoordinates(b, worldSeed ^ feature * 6151, 0xb159));
+    const anchor = anchors[0];
+    if (anchor === undefined) break;
+    const targetSize = 3 + Math.floor(hashUnit(worldSeed, feature, 0xf31d) * 5);
+    const cluster = growCluster(anchor, latentCandidates, targetSize, 0x7000 + feature * 131);
+    if (cluster.size < 3) continue;
+    clusters.push(cluster);
+    for (const index of cluster) occupied.add(index);
+  }
+
+  for (let clusterIndex = 0; clusterIndex < clusters.length; clusterIndex += 1) {
+    const cluster = clusters[clusterIndex];
+    for (const index of cluster) levels[index] = 1;
+    if (hashUnit(worldSeed, clusterIndex, 0x993d) >= 0.3) continue;
+    const targetTopSize = Math.min(cluster.size, 1 + Math.floor(hashUnit(worldSeed, clusterIndex, 0x44af) * 2));
+    const first = [...cluster].sort((a, b) => hashCoordinates(a, worldSeed ^ clusterIndex, 0x1bc7)
+      - hashCoordinates(b, worldSeed ^ clusterIndex, 0x1bc7))[0];
     const top = new Set<number>([first]);
     while (top.size < targetTopSize) {
       const frontier = new Set<number>();
@@ -162,13 +215,12 @@ function generateTerrainLevels(
         const z = Math.floor(current / width);
         for (const direction of DIRECTIONS) {
           const neighbor = cellIndex(x + direction.x, z + direction.z, width);
-          if (plateau.has(neighbor) && !top.has(neighbor)) frontier.add(neighbor);
+          if (cluster.has(neighbor) && !top.has(neighbor)) frontier.add(neighbor);
         }
       }
       if (frontier.size === 0) break;
-      const next = [...frontier].sort(
-        (a, b) => hashCoordinates(a, worldSeed ^ top.size * 3571, 0x7ca1) - hashCoordinates(b, worldSeed ^ top.size * 3571, 0x7ca1),
-      )[0];
+      const next = [...frontier].sort((a, b) => hashCoordinates(a, worldSeed ^ top.size * 3571, 0x7ca1)
+        - hashCoordinates(b, worldSeed ^ top.size * 3571, 0x7ca1))[0];
       top.add(next);
     }
     for (const index of top) levels[index] = 2;
@@ -712,6 +764,11 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
     }
   }
   const terrainLevels = generateTerrainLevels(baseLand, blockedTerrainCells, width, height, intent.worldSeed);
+  if (canReusePrevious(intent, previousWorld, previousIntent)) {
+    for (let index = 0; index < count; index += 1) {
+      if (previousWorld.land[index] && !previousWorld.harborAccessMask[index]) land[index] = 1;
+    }
+  }
   for (const seed of intent.seeds) land[cellIndex(seed.x, seed.z, width)] = 1;
   applyHarborCarving(land, terrainLevels, harborAccessMask, intent.seeds, width, height);
   if (canReusePrevious(intent, previousWorld, previousIntent) && previousHarborsAreRetained(intent, previousIntent)) {

@@ -42,23 +42,27 @@ function harborHasOceanAccess(world: ReturnType<typeof generateWorld>, x: number
   return false;
 }
 
-function isConnectedCellSet(cells: number[], width: number): boolean {
-  if (cells.length === 0) return true;
+function connectedComponentCount(cells: number[], width: number): number {
   const remaining = new Set(cells);
-  const queue = [cells[0]];
-  remaining.delete(cells[0]);
-  while (queue.length > 0) {
-    const current = queue.shift();
-    if (current === undefined) break;
-    const x = current % width;
-    const z = Math.floor(current / width);
-    for (const direction of DIRECTIONS) {
-      const neighbor = cellIndex(x + direction.x, z + direction.z, width);
-      if (!remaining.delete(neighbor)) continue;
-      queue.push(neighbor);
+  let components = 0;
+  while (remaining.size > 0) {
+    components += 1;
+    const start = remaining.values().next().value as number;
+    const queue = [start];
+    remaining.delete(start);
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (current === undefined) break;
+      const x = current % width;
+      const z = Math.floor(current / width);
+      for (const direction of DIRECTIONS) {
+        const neighbor = cellIndex(x + direction.x, z + direction.z, width);
+        if (!remaining.delete(neighbor)) continue;
+        queue.push(neighbor);
+      }
     }
   }
-  return remaining.size === 0;
+  return components;
 }
 
 const intent: WorldIntent = {
@@ -72,20 +76,35 @@ const intent: WorldIntent = {
 };
 
 describe('generateWorld', () => {
-  it('generates a compact deterministic stack of terrain on every base island', () => {
+  it('generates multiple compact deterministic terrain pieces', () => {
     for (let sample = 0; sample < 16; sample += 1) {
       const world = generateWorld({ worldSeed: 31000 + sample, seeds: [] });
-      const raised = [...world.terrainLevels.keys()].filter((index) => world.terrainLevels[index] >= 1);
+      const raised = [...world.terrainLevels.keys()].filter((index) => world.land[index] && world.terrainLevels[index] >= 1);
       const upperTier = raised.filter((index) => world.terrainLevels[index] >= 2);
-      expect(raised.length, `world seed ${31000 + sample}`).toBeGreaterThanOrEqual(4);
-      expect(raised.length).toBeLessThanOrEqual(8);
-      expect(isConnectedCellSet(raised, world.width)).toBe(true);
-      expect(upperTier.length).toBeLessThanOrEqual(3);
-      expect(isConnectedCellSet(upperTier, world.width)).toBe(true);
+      expect(raised.length, `world seed ${31000 + sample}`).toBeGreaterThanOrEqual(6);
+      expect(raised.length).toBeLessThanOrEqual(20);
+      expect(connectedComponentCount(raised, world.width)).toBeGreaterThanOrEqual(2);
+      expect(connectedComponentCount([...world.terrainLevels.keys()].filter((index) => world.terrainLevels[index] >= 1), world.width)).toBeGreaterThanOrEqual(6);
+      expect(upperTier.every((index) => world.terrainLevels[index] === 2)).toBe(true);
       for (const index of raised) {
         expect(world.land[index]).toBe(1);
         expect(world.heights[index]).toBeCloseTo(BASE_LAND_HEIGHT + world.terrainLevels[index] * TERRAIN_LEVEL_HEIGHT, 5);
         expect([CellRole.Open, CellRole.Trees, CellRole.Rock]).toContain(world.roles[index]);
+      }
+      for (let index = 0; index < world.roles.length; index += 1) {
+        if (![CellRole.Home, CellRole.Shop, CellRole.Warehouse].includes(world.roles[index] as CellRole)) continue;
+        const x = index % world.width;
+        const z = Math.floor(index / world.width);
+        const touchesCliff = DIRECTIONS.some((direction) => {
+          const nx = x + direction.x;
+          const nz = z + direction.z;
+          return nx >= 0
+            && nz >= 0
+            && nx < world.width
+            && nz < world.height
+            && world.terrainLevels[cellIndex(nx, nz, world.width)] > 0;
+        });
+        expect(touchesCliff).toBe(false);
       }
     }
   });
@@ -165,7 +184,7 @@ describe('generateWorld', () => {
     expect(changedCells).toBeLessThan(180);
   });
 
-  it('restores the same world layers when the latest placement is removed', () => {
+  it('preserves revealed land when the latest placement is removed', () => {
     const beforeIntent: WorldIntent = {
       worldSeed: 44219,
       seeds: [
@@ -181,12 +200,48 @@ describe('generateWorld', () => {
     const after = generateWorld(afterIntent, before, beforeIntent);
     const restored = generateWorld(beforeIntent, after, afterIntent);
 
-    expect(restored.land).toEqual(before.land);
-    expect(restored.heights).toEqual(before.heights);
-    expect(restored.terrain).toEqual(before.terrain);
-    expect(restored.roles).toEqual(before.roles);
-    expect(restored.routeMask).toEqual(before.routeMask);
+    expect(restored.land).toEqual(after.land);
+    for (let index = 0; index < before.land.length; index += 1) {
+      if (before.land[index]) expect(restored.land[index]).toBe(1);
+    }
+    expect(restored.terrainLevels).toEqual(after.terrainLevels);
+    expect(restored.heights).toEqual(after.heights);
+    expect(restored.terrain).toEqual(after.terrain);
     expect(restored.harborAccessMask).toEqual(before.harborAccessMask);
+  });
+
+  it('keeps a newly revealed latent cliff after its landmark is deleted', () => {
+    let verified = false;
+    for (let sample = 0; sample < 20 && !verified; sample += 1) {
+      const emptyIntent: WorldIntent = { worldSeed: 54000 + sample, seeds: [], suppressedInfill: [] };
+      const before = generateWorld(emptyIntent);
+      for (let cliff = 0; cliff < before.land.length && !verified; cliff += 1) {
+        if (before.land[cliff] || before.terrainLevels[cliff] === 0) continue;
+        const cliffX = cliff % before.width;
+        const cliffZ = Math.floor(cliff / before.width);
+        for (let dz = -2; dz <= 2 && !verified; dz += 1) {
+          for (let dx = -2; dx <= 2 && !verified; dx += 1) {
+            const x = cliffX + dx;
+            const z = cliffZ + dz;
+            if (x < 2 || z < 2 || x >= before.width - 2 || z >= before.height - 2) continue;
+            const placement = cellIndex(x, z, before.width);
+            if (before.terrainLevels[placement] > 0) continue;
+            const withHome: WorldIntent = {
+              worldSeed: emptyIntent.worldSeed,
+              seeds: [{ id: 1, kind: 'home', x, z, rotation: 0, floors: 1, landmark: true }],
+              suppressedInfill: [],
+            };
+            const revealed = generateWorld(withHome, before, emptyIntent);
+            if (!revealed.land[cliff]) continue;
+            const removed = generateWorld(emptyIntent, revealed, withHome);
+            expect(removed.land[cliff]).toBe(1);
+            expect(removed.terrainLevels[cliff]).toBe(before.terrainLevels[cliff]);
+            verified = true;
+          }
+        }
+      }
+    }
+    expect(verified).toBe(true);
   });
 
   it('treats floor changes as architecture-only edits', () => {

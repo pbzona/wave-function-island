@@ -108,6 +108,20 @@ function isCoastal(index: number, width: number, height: number, land: Uint8Arra
   return false;
 }
 
+function isBesideRaisedTerrain(index: number, input: SolveSettlementInput): boolean {
+  const x = index % input.width;
+  const z = Math.floor(index / input.width);
+  return DIRECTIONS.some(([dx, dz]) => {
+    const nx = x + dx;
+    const nz = z + dz;
+    return nx >= 0
+      && nz >= 0
+      && nx < input.width
+      && nz < input.height
+      && input.terrainLevels[nz * input.width + nx] > input.terrainLevels[index];
+  });
+}
+
 function calculateWeights(index: number, input: SolveSettlementInput, coastal: boolean): Float32Array {
   const { density, civic, harbor, rock, green, path } = input.influences;
   const weights = new Float32Array(ROLE_COUNT);
@@ -192,6 +206,13 @@ export function solveSettlement(input: SolveSettlementInput): SolveSettlementOut
     let domain = ALL_SETTLEMENT_ROLES;
     if (input.terrainLevels[index] > 0) {
       domain = roleBit(CellRole.Open) | roleBit(CellRole.Trees) | roleBit(CellRole.Rock);
+    }
+    if (input.terrainLevels[index] === 0 && isBesideRaisedTerrain(index, input)) {
+      domain &= ~roleBit(CellRole.Plaza);
+      domain &= ~roleBit(CellRole.Home);
+      domain &= ~roleBit(CellRole.Shop);
+      domain &= ~roleBit(CellRole.Warehouse);
+      domain &= ~roleBit(CellRole.Dock);
     }
     if (!coastal) domain &= ~roleBit(CellRole.Dock);
     if (input.terrain[index] === TerrainType.Beach) {

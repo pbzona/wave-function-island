@@ -234,6 +234,17 @@ class IslandApp {
     if (this.currentWorld.terrainLevels[index] > 0) {
       return { valid: false, reason: 'Raised terrain is a natural feature for now.' };
     }
+    if (DIRECTIONS.some((direction) => {
+      const nx = cell.x + direction.x;
+      const nz = cell.z + direction.z;
+      return nx >= 0
+        && nz >= 0
+        && nx < this.currentWorld!.width
+        && nz < this.currentWorld!.height
+        && this.currentWorld!.terrainLevels[cellIndex(nx, nz, this.currentWorld!.width)] > 0;
+    })) {
+      return { valid: false, reason: 'Buildings need one clear cell beside a cliff.' };
+    }
     if (this.currentWorld.harborAccessMask[index]) {
       return { valid: false, reason: 'Keep this water clear so the harbor can reach the open sea.' };
     }
