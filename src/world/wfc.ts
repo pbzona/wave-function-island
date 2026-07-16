@@ -1,5 +1,5 @@
 import { hashUnit } from './random';
-import { CellRole, TerrainType, type SemanticSeed, type WfcTraceEvent } from './types';
+import { CellRole, TerrainType, isLandmarkSeed, type SemanticSeed, type WfcTraceEvent } from './types';
 
 const ROLE_COUNT = CellRole.Dock + 1;
 const FIRST_ROLE = CellRole.Open;
@@ -33,6 +33,7 @@ export interface SolveSettlementInput {
   routeMask: Uint8Array;
   seeds: SemanticSeed[];
   influences: SettlementInfluences;
+  suppressedInfill?: number[];
   mutableMask?: Uint8Array;
   fixedRoles?: Uint8Array;
 }
@@ -152,6 +153,7 @@ function chooseWeighted(mask: number, weights: Float32Array, random: () => numbe
 function semanticMaskForCell(x: number, z: number, seeds: readonly SemanticSeed[]): number {
   let semanticMask = ALL_SETTLEMENT_ROLES;
   for (const seed of seeds) {
+    if (!isLandmarkSeed(seed)) continue;
     const distance = Math.hypot(x - seed.x, z - seed.z);
     if (distance > 1.55 || distance < 0.1) continue;
     if (seed.kind === 'home') {
@@ -175,6 +177,7 @@ export function solveSettlement(input: SolveSettlementInput): SolveSettlementOut
   collapseOrder.fill(-1);
   const weightsByCell: Float32Array[] = new Array(cellCount);
   const seedCells = new Set(input.seeds.map((seed) => seed.z * input.width + seed.x));
+  const suppressedInfill = new Set(input.suppressedInfill ?? []);
   const trace: WfcTraceEvent[] = [];
   const isMutable = (index: number): boolean => !input.mutableMask || input.mutableMask[index] !== 0;
 
@@ -197,6 +200,7 @@ export function solveSettlement(input: SolveSettlementInput): SolveSettlementOut
     }
     if (input.terrainLevels[index] === 0) domain &= semanticMaskForCell(x, z, input.seeds);
     if (input.routeMask[index] && !seedCells.has(index)) domain = PATH_MASK;
+    if (suppressedInfill.has(index)) domain = OPEN_MASK;
     if (seedCells.has(index)) domain = OPEN_MASK;
     if (!isMutable(index) && input.fixedRoles) {
       const fixedRole = input.fixedRoles[index] as CellRole;

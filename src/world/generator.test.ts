@@ -189,6 +189,44 @@ describe('generateWorld', () => {
     expect(restored.harborAccessMask).toEqual(before.harborAccessMask);
   });
 
+  it('treats floor changes as architecture-only edits', () => {
+    const oneFloor: WorldIntent = {
+      worldSeed: 6541,
+      seeds: [{ id: 1, kind: 'home', x: 20, z: 20, rotation: 0, floors: 1, landmark: true }],
+      suppressedInfill: [],
+    };
+    const fourFloors: WorldIntent = {
+      ...oneFloor,
+      seeds: [{ ...oneFloor.seeds[0], floors: 4 }],
+    };
+    const before = generateWorld(oneFloor);
+    const after = generateWorld(fourFloors, before, oneFloor);
+
+    expect(after.land).toEqual(before.land);
+    expect(after.terrainLevels).toEqual(before.terrainLevels);
+    expect(after.heights).toEqual(before.heights);
+    expect(after.terrain).toEqual(before.terrain);
+    expect(after.roles).toEqual(before.roles);
+    expect(after.routeMask).toEqual(before.routeMask);
+    expect(after.harborAccessMask).toEqual(before.harborAccessMask);
+  });
+
+  it('keeps promoted infill from emitting landmark influence', () => {
+    const empty: WorldIntent = { worldSeed: 7762, seeds: [], suppressedInfill: [] };
+    const promoted: WorldIntent = {
+      worldSeed: empty.worldSeed,
+      seeds: [{ id: 1, kind: 'harbor', x: 20, z: 20, rotation: 1, floors: 2, landmark: false }],
+      suppressedInfill: [],
+    };
+    const before = generateWorld(empty);
+    const after = generateWorld(promoted, before, empty);
+
+    expect(after.land).toEqual(before.land);
+    expect(after.terrainLevels).toEqual(before.terrainLevels);
+    expect(after.routeMask).toEqual(before.routeMask);
+    expect(after.harborAccessMask).toEqual(before.harborAccessMask);
+  });
+
   it('opens a protected sea lane when later growth surrounds a harbor', () => {
     const crowdedHarbor: WorldIntent = {
       worldSeed: 8128,

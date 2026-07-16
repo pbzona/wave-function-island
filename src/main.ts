@@ -1,11 +1,13 @@
 import './styles.css';
 import { IslandRenderer, type InspectStatus } from './render/IslandRenderer';
 import {
+  CellRole,
   GRID_SIZE,
   ROLE_LABELS,
   SEED_LABELS,
   cellIndex,
   isSeedKind,
+  seedFloors,
   type SeedKind,
   type SemanticSeed,
   type ToolKind,
@@ -21,6 +23,15 @@ const DIRECTIONS = [
   { x: -1, z: 0 },
 ] as const;
 
+const MAX_BUILDING_FLOORS = 5;
+const MAX_TOWER_FLOORS = 7;
+
+interface HistoryEntry {
+  intent: WorldIntent;
+  nextSeedId: number;
+  world?: WorldSnapshot;
+}
+
 function element<T extends HTMLElement>(selector: string): T {
   const result = document.querySelector<T>(selector);
   if (!result) throw new Error(`Missing required element: ${selector}`);
@@ -35,6 +46,25 @@ function randomSeed(): number {
 
 function cloneSeeds(seeds: readonly SemanticSeed[]): SemanticSeed[] {
   return seeds.map((seed) => ({ ...seed }));
+}
+
+function cloneIntent(intent: WorldIntent): WorldIntent {
+  return {
+    worldSeed: intent.worldSeed,
+    seeds: cloneSeeds(intent.seeds),
+    suppressedInfill: [...(intent.suppressedInfill ?? [])],
+  };
+}
+
+function maximumFloors(kind: SeedKind): number {
+  return kind === 'tower' ? MAX_TOWER_FLOORS : MAX_BUILDING_FLOORS;
+}
+
+function infillKind(role: CellRole): SeedKind | undefined {
+  if (role === CellRole.Home) return 'home';
+  if (role === CellRole.Shop) return 'market';
+  if (role === CellRole.Warehouse) return 'harbor';
+  return undefined;
 }
 
 class IslandApp {
@@ -58,10 +88,11 @@ class IslandApp {
   private readonly gestureHint = element<HTMLElement>('#gesture-hint');
 
   private selectedTool: ToolKind = 'home';
-  private worldSeed = randomSeed();
-  private history: SemanticSeed[][] = [[]];
+  private history: HistoryEntry[] = [{
+    intent: { worldSeed: randomSeed(), seeds: [], suppressedInfill: [] },
+    nextSeedId: 1,
+  }];
   private historyIndex = 0;
-  private nextSeedId = 1;
   private revision = 0;
   private currentWorld?: WorldSnapshot;
   private hoverCell?: { x: number; z: number };
@@ -89,11 +120,15 @@ class IslandApp {
   }
 
   private get seeds(): SemanticSeed[] {
-    return this.history[this.historyIndex];
+    return this.history[this.historyIndex].intent.seeds;
+  }
+
+  private get suppressedInfill(): number[] {
+    return this.history[this.historyIndex].intent.suppressedInfill ?? [];
   }
 
   private currentIntent(): WorldIntent {
-    return { worldSeed: this.worldSeed, seeds: cloneSeeds(this.seeds) };
+    return cloneIntent(this.history[this.historyIndex].intent);
   }
 
   private bindControls(): void {
@@ -134,18 +169,25 @@ class IslandApp {
     }
   }
 
-  private requestGeneration(): void {
+  private requestGeneration(previous?: HistoryEntry): void {
     this.revision += 1;
     this.isGenerating = true;
     this.app.classList.add('is-solving');
     this.app.setAttribute('aria-busy', 'true');
     this.updateButtons();
-    this.worker.postMessage({ type: 'generate', revision: this.revision, intent: this.currentIntent() });
+    this.worker.postMessage({
+      type: 'generate',
+      revision: this.revision,
+      intent: this.currentIntent(),
+      previousIntent: previous ? cloneIntent(previous.intent) : undefined,
+      previousWorld: previous?.world,
+    });
   }
 
   private readonly handleWorkerMessage = (event: MessageEvent<WorkerGenerateResponse>): void => {
     if (event.data.type !== 'generated' || event.data.revision !== this.revision) return;
     this.currentWorld = event.data.world;
+    this.history[this.historyIndex].world = event.data.world;
     this.renderer.setWorld(event.data.world, this.currentIntent());
     this.isGenerating = false;
     this.app.classList.remove('is-solving');
@@ -169,16 +211,26 @@ class IslandApp {
   private placementStatus(cell: { x: number; z: number }): { valid: boolean; reason: string } {
     if (this.isGenerating) return { valid: false, reason: 'The island is still settling.' };
     if (!this.currentWorld) return { valid: false, reason: 'The shoreline is still forming.' };
+    const index = cellIndex(cell.x, cell.z, this.currentWorld.width);
     const existing = this.seeds.find((seed) => seed.x === cell.x && seed.z === cell.z);
+    const generatedKind = infillKind(this.currentWorld.roles[index] as CellRole);
     if (this.selectedTool === 'erase') {
-      return existing ? { valid: true, reason: '' } : { valid: false, reason: 'Only placed landmarks can be erased.' };
+      return existing || generatedKind
+        ? { valid: true, reason: '' }
+        : { valid: false, reason: 'There is no building to remove here.' };
+    }
+    if (existing) {
+      return seedFloors(existing) < maximumFloors(existing.kind)
+        ? { valid: true, reason: '' }
+        : { valid: false, reason: `${SEED_LABELS[existing.kind]} has reached its height limit.` };
+    }
+    if (generatedKind) {
+      return { valid: true, reason: '' };
     }
     if (cell.x < 2 || cell.z < 2 || cell.x >= GRID_SIZE - 2 || cell.z >= GRID_SIZE - 2) {
       return { valid: false, reason: 'That is beyond the charted water.' };
     }
-    if (existing) return { valid: false, reason: 'There is already a landmark here.' };
     if (this.seeds.length >= 64) return { valid: false, reason: 'This island has reached its landmark limit.' };
-    const index = cellIndex(cell.x, cell.z, this.currentWorld.width);
     if (this.currentWorld.terrainLevels[index] > 0) {
       return { valid: false, reason: 'Raised terrain is a natural feature for now.' };
     }
@@ -311,39 +363,116 @@ class IslandApp {
       requestAnimationFrame(() => this.app.classList.add('placement-denied'));
       return;
     }
+    if (!this.currentWorld) return;
+    const index = cellIndex(cell.x, cell.z, this.currentWorld.width);
+    const existing = this.seeds.find((seed) => seed.x === cell.x && seed.z === cell.z);
+    const generatedKind = infillKind(this.currentWorld.roles[index] as CellRole);
+    const currentEntry = this.history[this.historyIndex];
+
     if (this.selectedTool === 'erase') {
-      const target = this.seeds.find((seed) => seed.x === cell.x && seed.z === cell.z);
-      if (!target) return;
-      this.commitSeeds(this.seeds.filter((seed) => seed.id !== target.id));
-      this.showStatus(`${SEED_LABELS[target.kind]} lifted. The neighborhood is settling again.`);
+      if (existing) {
+        const floors = seedFloors(existing);
+        if (floors > 1) {
+          const nextSeeds = this.seeds.map((seed) => seed.id === existing.id ? { ...seed, floors: floors - 1 } : { ...seed });
+          this.commitState(nextSeeds, this.suppressedInfill, currentEntry.nextSeedId, false);
+          this.showStatus(`${SEED_LABELS[existing.kind]} lowered to ${floors - 1} ${floors - 1 === 1 ? 'floor' : 'floors'}.`);
+        } else {
+          const nextSeeds = this.seeds.filter((seed) => seed.id !== existing.id);
+          const suppressCell = existing.landmark === false;
+          const nextSuppressed = suppressCell
+            ? [...new Set([...this.suppressedInfill, index])]
+            : this.suppressedInfill;
+          this.commitState(nextSeeds, nextSuppressed, currentEntry.nextSeedId, true);
+          this.showStatus(`${SEED_LABELS[existing.kind]} removed. The neighborhood is settling again.`);
+        }
+      } else if (generatedKind) {
+        this.commitState(this.seeds, [...new Set([...this.suppressedInfill, index])], currentEntry.nextSeedId, true);
+        this.showStatus('Generated building removed.');
+      }
+      return;
+    }
+
+    if (existing) {
+      const floors = seedFloors(existing) + 1;
+      const nextSeeds = this.seeds.map((seed) => seed.id === existing.id ? { ...seed, floors } : { ...seed });
+      this.commitState(nextSeeds, this.suppressedInfill, currentEntry.nextSeedId, false);
+      this.showStatus(`${SEED_LABELS[existing.kind]} raised to ${floors} floors.`);
+      return;
+    }
+
+    if (generatedKind) {
+      const promoted: SemanticSeed = {
+        id: currentEntry.nextSeedId,
+        kind: generatedKind,
+        x: cell.x,
+        z: cell.z,
+        rotation: this.rotationFor(cell, generatedKind),
+        floors: 2,
+        landmark: false,
+      };
+      this.commitState([...this.seeds, promoted], this.suppressedInfill, currentEntry.nextSeedId + 1, false);
+      this.showStatus(`${SEED_LABELS[generatedKind]} pinned and raised to 2 floors.`);
       return;
     }
 
     const landmark: SemanticSeed = {
-      id: this.nextSeedId,
+      id: currentEntry.nextSeedId,
       kind: this.selectedTool,
       x: cell.x,
       z: cell.z,
       rotation: this.rotationFor(cell, this.selectedTool),
+      floors: 1,
+      landmark: true,
     };
-    this.nextSeedId += 1;
-    this.commitSeeds([...this.seeds, landmark]);
+    this.commitState(
+      [...this.seeds, landmark],
+      this.suppressedInfill.filter((suppressed) => suppressed !== index),
+      currentEntry.nextSeedId + 1,
+      true,
+    );
     this.gestureHint.classList.add('is-hidden');
     this.showStatus(`${SEED_LABELS[landmark.kind]} placed. Its neighborhood is taking shape.`);
   }
 
-  private commitSeeds(nextSeeds: SemanticSeed[]): void {
+  private commitState(nextSeeds: SemanticSeed[], suppressedInfill: number[], nextSeedId: number, regenerate: boolean): void {
+    const previous = this.history[this.historyIndex];
     this.history = this.history.slice(0, this.historyIndex + 1);
-    this.history.push(cloneSeeds(nextSeeds));
+    const next: HistoryEntry = {
+      intent: {
+        worldSeed: previous.intent.worldSeed,
+        seeds: cloneSeeds(nextSeeds),
+        suppressedInfill: [...suppressedInfill],
+      },
+      nextSeedId,
+      world: regenerate ? undefined : previous.world,
+    };
+    this.history.push(next);
     this.historyIndex += 1;
-    this.requestGeneration();
+    if (regenerate) {
+      this.requestGeneration(previous);
+    } else if (next.world) {
+      this.currentWorld = next.world;
+      this.renderer.setWorld(next.world, this.currentIntent());
+      if (this.hoverCell) this.updateHover(this.hoverCell);
+    }
     this.updateButtons();
+  }
+
+  private restoreHistoryEntry(): void {
+    const entry = this.history[this.historyIndex];
+    if (entry.world) {
+      this.currentWorld = entry.world;
+      this.renderer.setWorld(entry.world, this.currentIntent());
+      if (this.hoverCell) this.updateHover(this.hoverCell);
+    } else {
+      this.requestGeneration();
+    }
   }
 
   private readonly undo = (): void => {
     if (this.isGenerating || this.historyIndex <= 0) return;
     this.historyIndex -= 1;
-    this.requestGeneration();
+    this.restoreHistoryEntry();
     this.updateButtons();
     this.showStatus('Undone.');
   };
@@ -351,7 +480,7 @@ class IslandApp {
   private readonly redo = (): void => {
     if (this.isGenerating || this.historyIndex >= this.history.length - 1) return;
     this.historyIndex += 1;
-    this.requestGeneration();
+    this.restoreHistoryEntry();
     this.updateButtons();
     this.showStatus('Restored.');
   };
@@ -364,10 +493,11 @@ class IslandApp {
       this.showStatus('Click New again to leave this island.');
       return;
     }
-    this.worldSeed = randomSeed();
-    this.history = [[]];
+    this.history = [{
+      intent: { worldSeed: randomSeed(), seeds: [], suppressedInfill: [] },
+      nextSeedId: 1,
+    }];
     this.historyIndex = 0;
-    this.nextSeedId = 1;
     this.newConfirmationUntil = 0;
     this.requestGeneration();
     this.updateButtons();

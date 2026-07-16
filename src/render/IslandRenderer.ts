@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { hashUnit } from '../world/random';
+import { BUILDING_FLOOR_HEIGHT, compileArchitecture } from '../world/architecture';
+import { hashCoordinates, hashUnit } from '../world/random';
 import {
   BASE_LAND_HEIGHT,
   CELL_SIZE,
@@ -9,6 +10,7 @@ import {
   TerrainType,
   TERRAIN_LEVEL_HEIGHT,
   cellIndex,
+  seedFloors,
   type SeedKind,
   type SemanticSeed,
   type ToolKind,
@@ -132,6 +134,18 @@ function createBuckets(): ModuleBuckets {
   };
 }
 
+function stackBodyHeight(kind: SeedKind, floors: number): number {
+  if (kind === 'tower') return 1.18 + (floors - 1) * 0.68;
+  return floors * 0.72 + (kind === 'home' ? 0.16 : 0.06);
+}
+
+function roleBuildingKind(role: CellRole): SeedKind | undefined {
+  if (role === CellRole.Home) return 'home';
+  if (role === CellRole.Shop) return 'market';
+  if (role === CellRole.Warehouse) return 'harbor';
+  return undefined;
+}
+
 export class IslandRenderer {
   readonly canvas: HTMLCanvasElement;
   readonly renderer: THREE.WebGLRenderer;
@@ -175,15 +189,19 @@ export class IslandRenderer {
   private readonly woodMaterial = new THREE.MeshStandardMaterial({ color: 0x8e694c, roughness: 1 });
   private readonly shadowMaterial = new THREE.MeshBasicMaterial({ color: 0x244e48, transparent: true, opacity: 0.16, depthWrite: false });
   private readonly inspectMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.72, depthWrite: false });
+  private readonly pickMaterial = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, colorWrite: false });
   private readonly cursorMaterial = new THREE.MeshBasicMaterial({ color: TOOL_COLORS.home, transparent: true, opacity: 0.78, depthWrite: false });
   private readonly ghostMaterial = new THREE.MeshBasicMaterial({ color: TOOL_COLORS.home, transparent: true, opacity: 0.34, depthWrite: false });
   private readonly ghostRoofMaterial = new THREE.MeshBasicMaterial({ color: ROOF_COLORS[0], transparent: true, opacity: 0.42, depthWrite: false });
 
   private waterMaterial: THREE.ShaderMaterial;
   private terrainMesh?: THREE.Mesh;
+  private buildingPickMesh?: THREE.InstancedMesh;
   private inspectMesh?: THREE.InstancedMesh;
   private cursorRing: THREE.Mesh;
   private world?: WorldSnapshot;
+  private intent?: WorldIntent;
+  private buildingPickCells: Array<{ x: number; z: number }> = [];
   private inspectCells: number[] = [];
   private inspectProgress = 0;
   private inspectPlaying = true;
@@ -312,6 +330,7 @@ export class IslandRenderer {
   setWorld(world: WorldSnapshot, intent: WorldIntent): void {
     const revealWholeIsland = !this.world || this.world.worldSeed !== world.worldSeed;
     this.world = world;
+    this.intent = intent;
     if (this.terrainMesh) {
       this.worldGroup.remove(this.terrainMesh);
       this.terrainMesh.geometry.dispose();
@@ -321,6 +340,7 @@ export class IslandRenderer {
     this.clearGroup(this.settlementGroup);
     this.buildPaths(world, intent);
     this.buildSettlement(world, intent);
+    this.buildPicking(world, intent);
     this.buildInspectOverlay(world);
     this.revealStartedAt = revealWholeIsland ? performance.now() : 0;
     this.worldGroup.position.y = revealWholeIsland ? -0.08 : 0;
@@ -517,7 +537,152 @@ export class IslandRenderer {
 
   private buildSettlement(world: WorldSnapshot, intent: WorldIntent): void {
     const modules = createBuckets();
-    const seedByCell = new Map(intent.seeds.map((seed) => [cellIndex(seed.x, seed.z, world.width), seed]));
+    const architecture = compileArchitecture(world, intent);
+    const occupiedCells = new Set(architecture.stacks.map((stack) => stack.cell));
+    const componentSizes = new Map(architecture.components.map((component) => [component.id, component.stacks.length]));
+    const componentColors = new Map(
+      architecture.components.map((component) => [
+        component.id,
+        WALL_COLORS[hashCoordinates(component.id, world.worldSeed, 0x61a7) % WALL_COLORS.length],
+      ]),
+    );
+
+    for (const stack of architecture.stacks) {
+      const position = this.cellPosition(stack.x, stack.z, world);
+      const ground = world.heights[stack.cell];
+      const bodyHeight = stack.floors * BUILDING_FLOOR_HEIGHT;
+      const componentSize = componentSizes.get(stack.componentId) ?? 1;
+      const color = stack.kind === 'tower' ? 0xd5caa9 : componentColors.get(stack.componentId) ?? WALL_COLORS[0];
+      modules.shadows.push({
+        x: position.x,
+        y: ground + 0.012,
+        z: position.z,
+        sx: CELL_SIZE * 0.86,
+        sy: CELL_SIZE * 0.86,
+        sz: 1,
+        rx: -Math.PI * 0.5,
+      });
+      const body = {
+        x: position.x,
+        y: ground + bodyHeight / 2,
+        z: position.z,
+        sx: CELL_SIZE * 1.01,
+        sy: bodyHeight,
+        sz: CELL_SIZE * 1.01,
+        color,
+      };
+      if (stack.kind === 'tower' && componentSize === 1) modules.towerBodies.push(body);
+      else modules.bodies.push(body);
+    }
+
+    for (const roof of architecture.roofs) {
+      const start = this.cellPosition(roof.x, roof.z, world);
+      const centerX = start.x + (roof.width - 1) * CELL_SIZE * 0.5;
+      const centerZ = start.z + (roof.depth - 1) * CELL_SIZE * 0.5;
+      const ground = world.heights[roof.cells[0]];
+      const top = ground + roof.floors * BUILDING_FLOOR_HEIGHT;
+      const roofHeight = roof.kind === 'tower' ? 0.72 : roof.kind === 'market' ? 0.46 : 0.4;
+      const roofColor = roof.kind === 'harbor'
+        ? 0x46797a
+        : roof.kind === 'market'
+          ? 0xc9564d
+          : roof.kind === 'tower'
+            ? 0x76516e
+            : ROOF_COLORS[hashCoordinates(roof.componentId, roof.floors, world.worldSeed) % ROOF_COLORS.length];
+      if (roof.kind === 'tower') {
+        modules.towerRoofs.push({
+          x: centerX,
+          y: top + roofHeight / 2,
+          z: centerZ,
+          sx: roof.width * CELL_SIZE * 0.8,
+          sy: roofHeight,
+          sz: roof.depth * CELL_SIZE * 0.8,
+          color: roofColor,
+        });
+      } else if (roof.kind === 'market' || (roof.width === roof.depth && roof.width > 1)) {
+        modules.hipRoofs.push({
+          x: centerX,
+          y: top + roofHeight / 2,
+          z: centerZ,
+          sx: roof.width * CELL_SIZE * 1.08,
+          sy: roofHeight,
+          sz: roof.depth * CELL_SIZE * 1.08,
+          ry: Math.PI * 0.25,
+          color: roofColor,
+        });
+      } else {
+        modules.gableRoofs.push({
+          x: centerX,
+          y: top + roofHeight / 2,
+          z: centerZ,
+          sx: roof.width * CELL_SIZE * 1.08,
+          sy: roofHeight,
+          sz: roof.depth * CELL_SIZE * 1.08,
+          ry: roof.width > roof.depth ? Math.PI * 0.5 : 0,
+          color: roofColor,
+        });
+      }
+      if (roof.kind === 'home' && roof.cells.length === 1) {
+        modules.bodies.push({
+          x: centerX + CELL_SIZE * 0.24,
+          y: top + roofHeight * 0.75,
+          z: centerZ,
+          sx: 0.13,
+          sy: 0.5,
+          sz: 0.15,
+          color: 0x8a5d49,
+        });
+      }
+    }
+
+    for (const wall of architecture.walls) {
+      const stack = architecture.stacks[wall.stack];
+      const direction = CARDINAL_DIRECTIONS[wall.direction];
+      const tangent = { x: direction.z, z: -direction.x };
+      const position = this.cellPosition(stack.x, stack.z, world);
+      const ground = world.heights[stack.cell];
+      const angle = wall.direction * Math.PI * 0.5;
+      const faceX = position.x + direction.x * CELL_SIZE * 0.508;
+      const faceZ = position.z + direction.z * CELL_SIZE * 0.508;
+      const floorY = ground + wall.floor * BUILDING_FLOOR_HEIGHT;
+      const isEntrance = wall.floor === 0 && wall.direction === stack.frontDirection;
+      if (isEntrance) {
+        const doorWidth = stack.kind === 'harbor' ? 0.38 : stack.kind === 'market' ? 0.28 : 0.2;
+        modules.wood.push({ x: faceX, y: floorY + 0.23, z: faceZ, sx: doorWidth, sy: 0.46, sz: 0.055, ry: angle, color: 0x73503d });
+        if (stack.kind === 'market') {
+          modules.awnings.push({
+            x: faceX + direction.x * 0.11,
+            y: floorY + 0.55,
+            z: faceZ + direction.z * 0.11,
+            sx: CELL_SIZE * 0.76,
+            sy: 0.08,
+            sz: 0.26,
+            ry: angle,
+            color: TOOL_COLORS.market,
+          });
+        }
+      }
+      const windowCount = stack.kind === 'tower' ? 1 : 2;
+      for (let window = 0; window < windowCount; window += 1) {
+        if (isEntrance && windowCount === 1) continue;
+        const offset = windowCount === 1 ? 0 : (window === 0 ? -1 : 1) * CELL_SIZE * 0.22;
+        modules.windows.push({
+          x: faceX + tangent.x * offset,
+          y: floorY + (stack.kind === 'tower' ? 0.42 : 0.46),
+          z: faceZ + tangent.z * offset,
+          sx: stack.kind === 'tower' ? 0.13 : 0.17,
+          sy: stack.kind === 'tower' ? 0.22 : 0.19,
+          sz: 0.045,
+          ry: angle,
+        });
+      }
+    }
+
+    for (const seed of intent.seeds) {
+      if (seed.kind !== 'harbor' || seed.landmark === false) continue;
+      const position = this.cellPosition(seed.x, seed.z, world);
+      this.addHarborPier(modules, seed, position.x, position.z);
+    }
 
     for (let z = 0; z < world.height; z += 1) {
       for (let x = 0; x < world.width; x += 1) {
@@ -525,15 +690,9 @@ export class IslandRenderer {
         if (!world.land[index]) continue;
         const position = this.cellPosition(x, z, world);
         const ground = world.heights[index];
-        const seed = seedByCell.get(index);
-        if (seed) {
-          this.addLandmark(modules, seed, position.x, position.z, ground, world.worldSeed);
-          continue;
-        }
+        if (occupiedCells.has(index)) continue;
         const role = world.roles[index] as CellRole;
-        if (role === CellRole.Home || role === CellRole.Shop || role === CellRole.Warehouse) {
-          this.addGeneratedBuilding(modules, role, x, z, position.x, position.z, ground, world.worldSeed);
-        } else if (role === CellRole.Trees || role === CellRole.Garden) {
+        if (role === CellRole.Trees || role === CellRole.Garden) {
           this.addGreenery(modules, role, x, z, position.x, position.z, ground, world.worldSeed);
         } else if (role === CellRole.Rock) {
           this.addRocks(modules, x, z, position.x, position.z, ground, world.worldSeed);
@@ -558,103 +717,30 @@ export class IslandRenderer {
     this.createInstances(this.boxGeometry, this.moduleMaterial, modules.flags);
   }
 
-  private addGeneratedBuilding(
-    modules: ModuleBuckets,
-    role: CellRole,
-    cellX: number,
-    cellZ: number,
-    x: number,
-    z: number,
-    ground: number,
-    seed: number,
-  ): void {
-    const variation = hashUnit(cellX, cellZ, seed ^ 0x6aa13);
-    const rotation = Math.floor(hashUnit(cellX, cellZ, seed ^ 0x52b7) * 4);
-    const angle = rotation * Math.PI * 0.5;
-    const wallColor = WALL_COLORS[Math.floor(variation * WALL_COLORS.length) % WALL_COLORS.length];
-    const roofColor = ROOF_COLORS[Math.floor(hashUnit(cellX, cellZ, seed ^ 0xa61) * ROOF_COLORS.length)];
-    const isWarehouse = role === CellRole.Warehouse;
-    const isShop = role === CellRole.Shop;
-    const width = CELL_SIZE * (isWarehouse ? 0.88 : isShop ? 0.76 : 0.67 + variation * 0.08);
-    const depth = CELL_SIZE * (isWarehouse ? 0.68 : 0.62);
-    const bodyHeight = isWarehouse ? 0.72 : 0.65 + (variation > 0.77 ? 0.28 : 0);
-    const roofHeight = isWarehouse ? 0.38 : 0.34;
-
-    modules.shadows.push({ x, y: ground + 0.012, z, sx: width * 0.76, sy: depth * 0.72, sz: 1, rx: -Math.PI * 0.5 });
-    modules.bodies.push({ x, y: ground + bodyHeight / 2, z, sx: width, sy: bodyHeight, sz: depth, ry: angle, color: wallColor });
-    modules.gableRoofs.push({ x, y: ground + bodyHeight + roofHeight / 2, z, sx: width * 1.12, sy: roofHeight, sz: depth * 1.14, ry: angle, color: roofColor });
-
-    const front = rotateOffset(0, depth / 2 + 0.032, rotation);
-    modules.wood.push({ x: x + front.x, y: ground + 0.2, z: z + front.z, sx: 0.18, sy: 0.4, sz: 0.055, ry: angle, color: 0x75503d });
-    if (!isWarehouse) {
-      for (const side of [-1, 1]) {
-        const windowOffset = rotateOffset(side * width * 0.25, depth / 2 + 0.04, rotation);
-        modules.windows.push({ x: x + windowOffset.x, y: ground + bodyHeight * 0.62, z: z + windowOffset.z, sx: 0.16, sy: 0.18, sz: 0.045, ry: angle });
+  private buildPicking(world: WorldSnapshot, intent: WorldIntent): void {
+    const seedByCell = new Map(intent.seeds.map((seed) => [cellIndex(seed.x, seed.z, world.width), seed]));
+    const picks: InstanceSpec[] = [];
+    this.buildingPickCells = [];
+    for (let z = 0; z < world.height; z += 1) {
+      for (let x = 0; x < world.width; x += 1) {
+        const index = cellIndex(x, z, world.width);
+        const seed = seedByCell.get(index);
+        const role = world.roles[index] as CellRole;
+        if (!seed && role !== CellRole.Home && role !== CellRole.Shop && role !== CellRole.Warehouse) continue;
+        const position = this.cellPosition(x, z, world);
+        const height = seed ? stackBodyHeight(seed.kind, seedFloors(seed)) + 0.55 : 1.15;
+        picks.push({
+          x: position.x,
+          y: world.heights[index] + height / 2,
+          z: position.z,
+          sx: CELL_SIZE * 0.94,
+          sy: height,
+          sz: CELL_SIZE * 0.94,
+        });
+        this.buildingPickCells.push({ x, z });
       }
-    } else {
-      modules.wood.push({ x: x + front.x, y: ground + 0.29, z: z + front.z, sx: width * 0.44, sy: 0.55, sz: 0.06, ry: angle, color: 0x70503d });
     }
-    if (isShop) {
-      const awning = rotateOffset(0, depth / 2 + 0.13, rotation);
-      modules.awnings.push({ x: x + awning.x, y: ground + bodyHeight * 0.68, z: z + awning.z, sx: width * 0.74, sy: 0.08, sz: 0.26, ry: angle, color: roofColor });
-    }
-  }
-
-  private addLandmark(
-    modules: ModuleBuckets,
-    landmark: SemanticSeed,
-    x: number,
-    z: number,
-    ground: number,
-    worldSeed: number,
-  ): void {
-    const angle = landmark.rotation * Math.PI * 0.5;
-    const accent = TOOL_COLORS[landmark.kind];
-    if (landmark.kind === 'tower') {
-      const height = 2.25;
-      modules.shadows.push({ x, y: ground + 0.014, z, sx: CELL_SIZE * 0.72, sy: CELL_SIZE * 0.72, sz: 1, rx: -Math.PI * 0.5 });
-      modules.towerBodies.push({ x, y: ground + height / 2, z, sx: CELL_SIZE * 0.72, sy: height, sz: CELL_SIZE * 0.72, color: 0xd5caa9 });
-      modules.towerRoofs.push({ x, y: ground + height + 0.48, z, sx: CELL_SIZE * 0.82, sy: 0.96, sz: CELL_SIZE * 0.82, color: 0x76516e });
-      for (let level = 0; level < 2; level += 1) {
-        const offset = rotateOffset(0, CELL_SIZE * 0.39, landmark.rotation);
-        modules.windows.push({ x: x + offset.x, y: ground + 0.72 + level * 0.72, z: z + offset.z, sx: 0.15, sy: 0.24, sz: 0.045, ry: angle });
-      }
-      modules.trunks.push({ x, y: ground + height + 1.18, z, sx: 0.045, sy: 0.86, sz: 0.045, color: 0x6a4938 });
-      modules.flags.push({ x: x + 0.19, y: ground + height + 1.42, z, sx: 0.38, sy: 0.21, sz: 0.035, color: accent });
-      return;
-    }
-
-    const variation = hashUnit(landmark.x, landmark.z, worldSeed ^ landmark.id);
-    const wallColor = landmark.kind === 'market' ? 0xf2d89e : landmark.kind === 'harbor' ? 0xe2c59d : WALL_COLORS[Math.floor(variation * WALL_COLORS.length)];
-    const width = CELL_SIZE * (landmark.kind === 'market' ? 1.04 : landmark.kind === 'harbor' ? 0.94 : 0.82);
-    const depth = CELL_SIZE * (landmark.kind === 'market' ? 0.88 : landmark.kind === 'harbor' ? 0.7 : 0.74);
-    const bodyHeight = landmark.kind === 'market' ? 0.78 : landmark.kind === 'harbor' ? 0.76 : 0.92;
-    const roofHeight = landmark.kind === 'market' ? 0.45 : 0.42;
-    modules.shadows.push({ x, y: ground + 0.012, z, sx: width * 0.83, sy: depth * 0.8, sz: 1, rx: -Math.PI * 0.5 });
-    modules.bodies.push({ x, y: ground + bodyHeight / 2, z, sx: width, sy: bodyHeight, sz: depth, ry: angle, color: wallColor });
-    if (landmark.kind === 'market') {
-      modules.hipRoofs.push({ x, y: ground + bodyHeight + roofHeight / 2, z, sx: width * 1.14, sy: roofHeight, sz: depth * 1.18, ry: angle + Math.PI * 0.25, color: 0xc9564d });
-    } else {
-      modules.gableRoofs.push({ x, y: ground + bodyHeight + roofHeight / 2, z, sx: width * 1.13, sy: roofHeight, sz: depth * 1.14, ry: angle, color: landmark.kind === 'harbor' ? 0x46797a : 0xd06f43 });
-    }
-
-    const front = rotateOffset(0, depth / 2 + 0.035, landmark.rotation);
-    modules.wood.push({ x: x + front.x, y: ground + 0.23, z: z + front.z, sx: 0.2, sy: 0.46, sz: 0.06, ry: angle, color: 0x73503d });
-    for (const side of [-1, 1]) {
-      const windowOffset = rotateOffset(side * width * 0.25, depth / 2 + 0.043, landmark.rotation);
-      modules.windows.push({ x: x + windowOffset.x, y: ground + bodyHeight * 0.62, z: z + windowOffset.z, sx: 0.18, sy: 0.2, sz: 0.048, ry: angle });
-    }
-    if (landmark.kind === 'market') {
-      const awning = rotateOffset(0, depth / 2 + 0.14, landmark.rotation);
-      modules.awnings.push({ x: x + awning.x, y: ground + bodyHeight * 0.66, z: z + awning.z, sx: width * 0.78, sy: 0.08, sz: 0.27, ry: angle, color: accent });
-      modules.trunks.push({ x: x - width * 0.34, y: ground + bodyHeight + 0.69, z, sx: 0.035, sy: 0.72, sz: 0.035 });
-      modules.flags.push({ x: x - width * 0.2, y: ground + bodyHeight + 0.88, z, sx: 0.28, sy: 0.17, sz: 0.03, color: 0xf0c95b });
-    }
-    if (landmark.kind === 'home') {
-      const chimneyOffset = rotateOffset(width * 0.28, 0, landmark.rotation);
-      modules.bodies.push({ x: x + chimneyOffset.x, y: ground + bodyHeight + 0.26, z: z + chimneyOffset.z, sx: 0.13, sy: 0.52, sz: 0.15, ry: angle, color: 0x8a5d49 });
-    }
-    if (landmark.kind === 'harbor') this.addHarborPier(modules, landmark, x, z);
+    this.buildingPickMesh = this.createInstances(this.boxGeometry, this.pickMaterial, picks);
   }
 
   private addHarborPier(modules: ModuleBuckets, landmark: SemanticSeed, x: number, z: number): void {
@@ -846,6 +932,10 @@ export class IslandRenderer {
     this.pointer.set(((clientX - rectangle.left) / rectangle.width) * 2 - 1, -((clientY - rectangle.top) / rectangle.height) * 2 + 1);
     this.raycaster.setFromCamera(this.pointer, this.camera);
     const terrainHit = this.terrainMesh ? this.raycaster.intersectObject(this.terrainMesh, false)[0] : undefined;
+    const buildingHit = this.buildingPickMesh ? this.raycaster.intersectObject(this.buildingPickMesh, false)[0] : undefined;
+    if (buildingHit && buildingHit.instanceId !== undefined && (!terrainHit || buildingHit.distance < terrainHit.distance)) {
+      return this.buildingPickCells[buildingHit.instanceId];
+    }
     const point = terrainHit?.point ?? new THREE.Vector3();
     if (!terrainHit && !this.raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.02), point)) return undefined;
     const x = Math.round(point.x / CELL_SIZE + (this.world.width - 1) / 2);
@@ -858,22 +948,28 @@ export class IslandRenderer {
     if (!this.world) return;
     const index = cellIndex(x, z, this.world.width);
     const position = this.cellPosition(x, z, this.world);
-    const ground = this.world.land[index] ? this.world.heights[index] : 0.16;
+    const existing = this.intent?.seeds.find((seed) => seed.x === x && seed.z === z);
+    const generatedKind = roleBuildingKind(this.world.roles[index] as CellRole);
+    const displayTool = tool === 'erase' ? tool : existing?.kind ?? generatedKind ?? tool;
+    const displayRotation = existing?.rotation ?? rotation;
+    let ground = this.world.land[index] ? this.world.heights[index] : 0.16;
+    if (existing) ground += stackBodyHeight(existing.kind, seedFloors(existing)) + 0.18;
+    else if (generatedKind) ground += 0.96;
     this.cursorGroup.position.set(position.x, ground + 0.06, position.z);
     this.cursorGroup.visible = true;
-    const color = valid ? (tool === 'erase' ? 0xd85f57 : TOOL_COLORS[tool]) : 0xc64e4a;
+    const color = valid ? (displayTool === 'erase' ? 0xd85f57 : TOOL_COLORS[displayTool]) : 0xc64e4a;
     this.cursorMaterial.color.setHex(color);
     this.ghostMaterial.color.setHex(color);
-    this.ghostRoofMaterial.color.setHex(valid && tool !== 'erase' ? ROOF_COLORS[['home', 'market', 'harbor', 'tower'].indexOf(tool)] : 0xc64e4a);
+    this.ghostRoofMaterial.color.setHex(valid && displayTool !== 'erase' ? ROOF_COLORS[['home', 'market', 'harbor', 'tower'].indexOf(displayTool)] : 0xc64e4a);
     this.cursorRing.scale.setScalar(valid ? 1 : 0.88);
 
-    const signature = `${tool}-${rotation}`;
+    const signature = `${displayTool}-${displayRotation}`;
     if (signature !== this.ghostSignature) {
       this.ghostSignature = signature;
       this.clearGroup(this.ghostModel);
-      if (tool !== 'erase') this.buildGhost(tool, rotation);
+      if (displayTool !== 'erase') this.buildGhost(displayTool, displayRotation);
     }
-    this.ghostModel.visible = tool !== 'erase';
+    this.ghostModel.visible = displayTool !== 'erase';
   }
 
   clearHover(): void {

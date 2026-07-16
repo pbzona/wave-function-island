@@ -13,11 +13,14 @@ export interface SemanticSeed {
   x: number;
   z: number;
   rotation: number;
+  floors?: number;
+  landmark?: boolean;
 }
 
 export interface WorldIntent {
   worldSeed: number;
   seeds: SemanticSeed[];
+  suppressedInfill?: number[];
 }
 
 export enum TerrainType {
@@ -70,6 +73,8 @@ export interface WorkerGenerateRequest {
   type: 'generate';
   revision: number;
   intent: WorldIntent;
+  previousIntent?: WorldIntent;
+  previousWorld?: WorldSnapshot;
 }
 
 export interface WorkerGenerateResponse {
@@ -105,4 +110,12 @@ export function cellIndex(x: number, z: number, width = GRID_SIZE): number {
 
 export function isSeedKind(value: string): value is SeedKind {
   return value === 'home' || value === 'market' || value === 'harbor' || value === 'tower';
+}
+
+export function seedFloors(seed: SemanticSeed): number {
+  return seed.floors ?? 1;
+}
+
+export function isLandmarkSeed(seed: SemanticSeed): boolean {
+  return seed.landmark !== false;
 }
