@@ -1,6 +1,6 @@
 # Wave Function Island
 
-A small browser toy for growing stylized island villages. Placed landmarks reshape nearby terrain and bias a weighted wave function collapse pass, so a home, market, harbor, and tower each produce a different neighborhood.
+A small browser toy for growing stylized island villages. Placed landmarks reshape nearby terrain, generate local infill, stack vertically, and compose with adjacent buildings into larger structures.
 
 ## Run locally
 
@@ -18,7 +18,9 @@ pnpm test
 
 ## Controls
 
-- Click or tap to place the selected landmark.
+- Click or tap empty ground to place the selected landmark.
+- Click an existing building to add a floor of its current type.
+- Click generated infill to promote it and add a floor.
 - Drag to orbit the camera.
 - Scroll or pinch to zoom.
 - Use the eraser or undo/redo to revise the island.
@@ -29,12 +31,15 @@ pnpm test
 
 The generator intentionally combines multiple techniques rather than asking WFC to solve global structure:
 
-1. Compact semantic landmark profiles produce land, elevation, density, path, civic, harbor, greenery, and rock influences.
-2. A deterministic terrain pass grows and terraces the island.
+1. A deterministic terrain pass grows the island and adds a compact stacked plateau.
+2. Compact semantic landmark profiles produce density, path, civic, harbor, greenery, and rock influences.
 3. Paths connect landmarks across the final land shape.
 4. Weighted WFC resolves settlement roles inside a local dirty patch using real domains, entropy, collapse, and compatibility propagation.
-5. Neighborhood-derived procedural geometry turns the result into terrain, buildings, docks, vegetation, and props.
+5. A structural grammar combines building stacks, removes shared walls, decomposes roof footprints, and adds local architectural motifs.
+6. Neighborhood-derived procedural geometry turns the result into terrain, buildings, docks, vegetation, and props.
 
-The worker retains the prior world and pins every cell outside the latest patch, so an addition cannot rewrite distant terrain or buildings. Roads and protected harbor channels are explicit exceptions. Every harbor reserves its mouth and repairs a minimum-cost water route to boundary-connected ocean if later growth would enclose it.
+The main thread supplies the prior world snapshot and the worker pins every cell outside the latest patch, so an addition cannot rewrite distant terrain or buildings. Roads and protected harbor channels are explicit exceptions. Every harbor reserves its mouth and repairs a minimum-cost water route to boundary-connected ocean if later growth would enclose it.
 
 Generation runs in a module worker. The renderer uses a single terrain mesh and instanced architectural modules to keep draw calls and main-thread work bounded.
+
+For a detailed walkthrough, see [How Wave Function Island Generates a World](docs/generation.md).
