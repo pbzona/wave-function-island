@@ -53,11 +53,18 @@ export interface StructureComponent {
   stacks: number[];
 }
 
+export type ArchitectureMotif =
+  | { type: 'balcony'; stack: number; floor: number; direction: number }
+  | { type: 'bridge'; from: number; to: number; cell: number; direction: number }
+  | { type: 'courtyard'; cell: number }
+  | { type: 'flag'; stack: number };
+
 export interface ArchitecturePlan {
   stacks: ResolvedStack[];
   walls: WallFace[];
   roofs: RoofRectangle[];
   components: StructureComponent[];
+  motifs: ArchitectureMotif[];
 }
 
 function roleKind(role: CellRole): SeedKind | undefined {
@@ -163,7 +170,10 @@ function partitionRoofGroup(group: number[], stacks: ResolvedStack[], componentI
     const startStack = stackByCell.get(start);
     if (!startStack) break;
     let maximumWidth = 1;
-    while (available.has(start + maximumWidth)) maximumWidth += 1;
+    while (
+      startStack.x + maximumWidth < worldWidth
+      && available.has(cellIndex(startStack.x + maximumWidth, startStack.z, worldWidth))
+    ) maximumWidth += 1;
     let bestWidth = 1;
     let bestDepth = 1;
     let bestArea = 1;
@@ -244,12 +254,61 @@ function buildRoofs(stacks: ResolvedStack[], components: StructureComponent[], w
   return roofs;
 }
 
+function buildMotifs(
+  world: WorldSnapshot,
+  stacks: ResolvedStack[],
+  walls: WallFace[],
+): ArchitectureMotif[] {
+  const motifs: ArchitectureMotif[] = [];
+  const stackByCell = new Map(stacks.map((stack, index) => [stack.cell, index]));
+  const balconyStacks = new Set<number>();
+  for (const wall of walls) {
+    const stack = stacks[wall.stack];
+    if (wall.floor < 1 || (stack.kind !== 'home' && stack.kind !== 'market') || balconyStacks.has(wall.stack)) continue;
+    if (hashUnit(stack.cell, wall.floor * 4 + wall.direction, world.worldSeed ^ 0xb41c) < 0.72) continue;
+    motifs.push({ type: 'balcony', stack: wall.stack, floor: wall.floor, direction: wall.direction });
+    balconyStacks.add(wall.stack);
+  }
+
+  for (let stackIndex = 0; stackIndex < stacks.length; stackIndex += 1) {
+    const stack = stacks[stackIndex];
+    if (stack.landmark && (stack.kind === 'tower' || stack.kind === 'market')) motifs.push({ type: 'flag', stack: stackIndex });
+    if (stack.floors < 2) continue;
+    for (const directionIndex of [0, 1]) {
+      const direction = DIRECTIONS[directionIndex];
+      const middleX = stack.x + direction.x;
+      const middleZ = stack.z + direction.z;
+      const farCell = cellIndex(stack.x + direction.x * 2, stack.z + direction.z * 2, world.width);
+      const farIndex = stackByCell.get(farCell);
+      if (farIndex === undefined || stacks[farIndex].floors < 2) continue;
+      const middleCell = cellIndex(middleX, middleZ, world.width);
+      const role = world.roles[middleCell] as CellRole;
+      if (role !== CellRole.Path && role !== CellRole.Plaza) continue;
+      motifs.push({ type: 'bridge', from: stackIndex, to: farIndex, cell: middleCell, direction: directionIndex });
+    }
+  }
+
+  for (let z = 1; z < world.height - 1; z += 1) {
+    for (let x = 1; x < world.width - 1; x += 1) {
+      const cell = cellIndex(x, z, world.width);
+      if (!world.land[cell] || world.terrainLevels[cell] > 0 || stackByCell.has(cell)) continue;
+      if (world.roles[cell] === CellRole.Path || world.roles[cell] === CellRole.Plaza) continue;
+      const occupiedNeighbors = DIRECTIONS.filter(
+        (direction) => stackByCell.has(cellIndex(x + direction.x, z + direction.z, world.width)),
+      ).length;
+      if (occupiedNeighbors >= 3) motifs.push({ type: 'courtyard', cell });
+    }
+  }
+  return motifs;
+}
+
 export function compileArchitecture(world: WorldSnapshot, intent: WorldIntent): ArchitecturePlan {
   const stacks = resolveStacks(world, intent);
   const components = buildComponents(stacks, world.width);
   const walls = buildWalls(stacks, world.width);
   const roofs = buildRoofs(stacks, components, world.width, world.worldSeed);
-  return { stacks, walls, roofs, components };
+  const motifs = buildMotifs(world, stacks, walls);
+  return { stacks, walls, roofs, components, motifs };
 }
 
 export function architectureHash(plan: ArchitecturePlan): number {
@@ -259,5 +318,6 @@ export function architectureHash(plan: ArchitecturePlan): number {
   }
   for (const wall of plan.walls) hash = Math.imul(hash ^ wall.stack ^ (wall.floor << 8) ^ (wall.direction << 16), 16777619) >>> 0;
   for (const roof of plan.roofs) hash = Math.imul(hash ^ roof.x ^ (roof.z << 6) ^ (roof.width << 12) ^ (roof.depth << 16), 16777619) >>> 0;
+  for (const motif of plan.motifs) hash = Math.imul(hash ^ hashCoordinates(motif.type.length, JSON.stringify(motif).length, 0x51ac), 16777619) >>> 0;
   return hash;
 }

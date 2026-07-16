@@ -45,4 +45,34 @@ describe('compileArchitecture', () => {
     expect(covered).toHaveLength(plan.stacks.length);
     expect(architectureHash(plan)).toBe(architectureHash(plan));
   });
+
+  it('adds a bridge over a path between tall buildings', () => {
+    const seeds: SemanticSeed[] = [
+      { id: 1, kind: 'home', x: 19, z: 20, rotation: 1, floors: 2 },
+      { id: 2, kind: 'market', x: 21, z: 20, rotation: 3, floors: 2 },
+    ];
+    const intent: WorldIntent = { worldSeed: 4562, seeds, suppressedInfill: [] };
+    const world = generateWorld(intent);
+    world.roles.fill(CellRole.Open);
+    const middle = cellIndex(20, 20, world.width);
+    world.terrainLevels[middle] = 0;
+    world.roles[middle] = CellRole.Path;
+    const plan = compileArchitecture(world, intent);
+    expect(plan.motifs.some((motif) => motif.type === 'bridge' && motif.cell === middle)).toBe(true);
+  });
+
+  it('plants an empty cell enclosed on three sides', () => {
+    const seeds: SemanticSeed[] = [
+      { id: 1, kind: 'home', x: 19, z: 20, rotation: 1, floors: 1 },
+      { id: 2, kind: 'home', x: 21, z: 20, rotation: 3, floors: 1 },
+      { id: 3, kind: 'market', x: 20, z: 19, rotation: 0, floors: 1 },
+    ];
+    const intent: WorldIntent = { worldSeed: 8821, seeds, suppressedInfill: [] };
+    const world = generateWorld(intent);
+    world.roles.fill(CellRole.Open);
+    const center = cellIndex(20, 20, world.width);
+    world.terrainLevels[center] = 0;
+    const plan = compileArchitecture(world, intent);
+    expect(plan.motifs.some((motif) => motif.type === 'courtyard' && motif.cell === center)).toBe(true);
+  });
 });

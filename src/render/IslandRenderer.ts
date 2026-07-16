@@ -678,6 +678,86 @@ export class IslandRenderer {
       }
     }
 
+    for (const motif of architecture.motifs) {
+      if (motif.type === 'balcony') {
+        const stack = architecture.stacks[motif.stack];
+        const direction = CARDINAL_DIRECTIONS[motif.direction];
+        const position = this.cellPosition(stack.x, stack.z, world);
+        const ground = world.heights[stack.cell];
+        const angle = motif.direction * Math.PI * 0.5;
+        const faceX = position.x + direction.x * CELL_SIZE * 0.56;
+        const faceZ = position.z + direction.z * CELL_SIZE * 0.56;
+        const y = ground + motif.floor * BUILDING_FLOOR_HEIGHT + 0.18;
+        modules.awnings.push({ x: faceX, y, z: faceZ, sx: CELL_SIZE * 0.5, sy: 0.08, sz: 0.3, ry: angle, color: 0xc99867 });
+        modules.wood.push({
+          x: faceX + direction.x * 0.13,
+          y: y + 0.17,
+          z: faceZ + direction.z * 0.13,
+          sx: CELL_SIZE * 0.5,
+          sy: 0.2,
+          sz: 0.035,
+          ry: angle,
+          color: 0x76533f,
+        });
+      } else if (motif.type === 'bridge') {
+        const x = motif.cell % world.width;
+        const z = Math.floor(motif.cell / world.width);
+        const position = this.cellPosition(x, z, world);
+        const horizontal = CARDINAL_DIRECTIONS[motif.direction].x !== 0;
+        const y = world.heights[motif.cell] + BUILDING_FLOOR_HEIGHT * 1.48;
+        const color = componentColors.get(architecture.stacks[motif.from].componentId) ?? WALL_COLORS[0];
+        modules.bodies.push({
+          x: position.x,
+          y,
+          z: position.z,
+          sx: horizontal ? CELL_SIZE * 1.12 : CELL_SIZE * 0.52,
+          sy: 0.42,
+          sz: horizontal ? CELL_SIZE * 0.52 : CELL_SIZE * 1.12,
+          color,
+        });
+        modules.gableRoofs.push({
+          x: position.x,
+          y: y + 0.34,
+          z: position.z,
+          sx: horizontal ? CELL_SIZE * 1.18 : CELL_SIZE * 0.62,
+          sy: 0.26,
+          sz: horizontal ? CELL_SIZE * 0.62 : CELL_SIZE * 1.18,
+          ry: horizontal ? Math.PI * 0.5 : 0,
+          color: ROOF_COLORS[hashCoordinates(motif.cell, world.worldSeed, 0x88a1) % ROOF_COLORS.length],
+        });
+      } else if (motif.type === 'courtyard') {
+        const x = motif.cell % world.width;
+        const z = Math.floor(motif.cell / world.width);
+        const position = this.cellPosition(x, z, world);
+        const ground = world.heights[motif.cell];
+        for (const offset of [-0.22, 0.22]) {
+          modules.leaves.push({
+            x: position.x + offset * CELL_SIZE,
+            y: ground + 0.18,
+            z: position.z - offset * CELL_SIZE * 0.6,
+            sx: 0.34,
+            sy: 0.32,
+            sz: 0.34,
+            color: offset < 0 ? 0x699f63 : 0x86aa60,
+          });
+        }
+      } else {
+        const stack = architecture.stacks[motif.stack];
+        const position = this.cellPosition(stack.x, stack.z, world);
+        const top = world.heights[stack.cell] + stack.floors * BUILDING_FLOOR_HEIGHT + 0.72;
+        modules.trunks.push({ x: position.x, y: top, z: position.z, sx: 0.04, sy: 0.82, sz: 0.04, color: 0x6a4938 });
+        modules.flags.push({
+          x: position.x + 0.18,
+          y: top + 0.22,
+          z: position.z,
+          sx: 0.36,
+          sy: 0.2,
+          sz: 0.035,
+          color: TOOL_COLORS[stack.kind],
+        });
+      }
+    }
+
     for (const seed of intent.seeds) {
       if (seed.kind !== 'harbor' || seed.landmark === false) continue;
       const position = this.cellPosition(seed.x, seed.z, world);
