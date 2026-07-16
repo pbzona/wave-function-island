@@ -31,14 +31,14 @@ pnpm test
 
 The generator intentionally combines multiple techniques rather than asking WFC to solve global structure:
 
-1. A deterministic terrain pass grows the island and adds a compact stacked plateau.
+1. A deterministic terrain pass grows the island and reveals multiple latent stacked cliff pieces.
 2. Compact semantic landmark profiles produce density, path, civic, harbor, greenery, and rock influences.
 3. Paths connect landmarks across the final land shape.
 4. Weighted WFC resolves settlement roles inside a local dirty patch using real domains, entropy, collapse, and compatibility propagation.
 5. A structural grammar combines building stacks, removes shared walls, decomposes roof footprints, and adds local architectural motifs.
 6. Neighborhood-derived procedural geometry turns the result into terrain, buildings, docks, vegetation, and props.
 
-The main thread supplies the prior world snapshot and the worker pins every cell outside the latest patch, so an addition cannot rewrite distant terrain or buildings. Roads and protected harbor channels are explicit exceptions. Every harbor reserves its mouth and repairs a minimum-cost water route to boundary-connected ocean if later growth would enclose it.
+The main thread supplies the prior world snapshot and the worker pins every cell outside the latest patch, so an addition cannot rewrite distant terrain or buildings. Revealed land is persistent even after its landmark is deleted. Roads and protected harbor channels are explicit exceptions. Every harbor reserves its mouth and repairs a minimum-cost water route to boundary-connected ocean if later growth would enclose it.
 
 Generation runs in a module worker. The renderer uses a single terrain mesh and instanced architectural modules to keep draw calls and main-thread work bounded.
 

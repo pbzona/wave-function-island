@@ -64,24 +64,26 @@ Each landmark then contributes a compact support kernel. A home adds a small pat
 
 The support kernels use a smooth radial falloff. Their radii are deliberately small so placement feels additive rather than like a global reroll.
 
-## 2. Stacked Terrain Plateau
+## 2. Latent Stacked Terrain
 
-Every new island receives one raised natural feature derived only from the world seed and the base island. Building edits cannot move it.
+Every world contains several raised natural features derived from its seed. Two are selected from the starting island and six more are distributed through the surrounding buildable region. The outer features remain latent until island growth reaches their cells.
 
-The plateau algorithm:
+The terrain-piece algorithm:
 
-1. Finds base-island cells away from the center and with at least three land neighbors.
-2. Orders candidates by a deterministic hash.
-3. Grows a cardinally connected frontier toward a target size of four to eight cells.
-4. Rejects shapes that would disconnect the remaining level-zero ground.
-5. Assigns the accepted footprint terrain level 1.
-6. On roughly one third of islands, grows a connected one-to-three-cell level-2 top inside that footprint.
+1. Finds starting-island cells away from the center with enough neighboring land.
+2. Grows two separated, cardinally connected clusters and rejects shapes that disconnect the remaining level-zero ground.
+3. Selects six additional separated anchors in a wider ring around the island.
+4. Grows each latent cluster to three through seven cells using coordinate-hashed frontier choices.
+5. Assigns every cluster terrain level 1.
+6. On some clusters, grows a smaller connected level-2 top inside the level-1 footprint.
 
 One terrain level is exactly one horizontal grid cell high. A cell at level 2 therefore represents two stacked terrain blocks, not an arbitrary floating height.
 
-Raised cells are currently natural terrain. Buildings, generated infill, and paths are restricted to level 0. Raised cells may resolve to open ground, trees, or rocks.
+Raised cells are currently natural terrain. Buildings, generated infill, and paths are restricted to level 0. A one-cell clearance rule also prevents buildings from touching a cliff face. Raised cells may resolve to open ground, trees, or rocks.
 
-The terrain renderer emits top faces for every cell but emits vertical faces only when a neighbor is lower. Equal-height contiguous cells therefore read as one plateau. Tall sides are split into one band per grid level.
+The terrain renderer emits top faces for every revealed cell but emits vertical faces only when a neighbor is lower. Equal-height contiguous cells therefore read as one piece. Tall sides are split into one band per grid level.
+
+Land discovery is monotonic. Once a placement reveals a land cell, later generation starts with the union of its candidate land and all previously revealed land. Deleting the landmark may remove buildings and change local roles, but it cannot collapse the coastline or a latent cliff that has already appeared. Undo still restores the exact earlier snapshot.
 
 ## 3. Semantic Influence Fields
 
@@ -137,6 +139,8 @@ Every generated snapshot includes a `changedMask`. The mask is built from:
 Before settlement roles are resolved, terrain and role values outside this mask are copied from the explicit previous snapshot supplied to the worker.
 
 Those cells become fixed boundary constraints. The result is a hard behavior guarantee: an edit may change its patch, a necessary route, or a harbor channel, but it cannot silently reroll the other side of town.
+
+Candidate land is also merged with previously revealed land before these masks are applied. This makes exploration persistent even when the landmark that originally exposed an outcrop is later deleted.
 
 Floor-only edits bypass world generation entirely and reuse the same snapshot.
 
@@ -210,7 +214,7 @@ Each orthogonal roof group is partitioned into rectangles:
 3. Choose the largest area, with deterministic tie-breaking.
 4. Claim those cells and repeat.
 
-Long rectangles receive gables along their long axis. Compact blocks and markets prefer hipped roofs. Irregular L- and T-shaped footprints naturally become several touching roof sections.
+Long rectangles receive gables along their long axis. Only standalone market cells use hipped roofs; combined markets use aligned gable sections so irregular footprints do not become overlapping pyramids. Every roof is constrained to slightly inside the exact cells it owns, which prevents eaves from crossing into taller walls, neighboring roof sections, or cliffs. Irregular L- and T-shaped footprints naturally become several touching roof sections.
 
 Adding an adjacent cell may recompose the whole connected building roof, but architecture outside that building remains unchanged.
 
@@ -221,7 +225,7 @@ The pure compiler and its tests are in [`src/world/architecture.ts`](../src/worl
 A final deterministic motif pass adds details only when their structural preconditions are present:
 
 - Upper exposed home and market walls may receive a balcony.
-- Landmark markets and towers receive flags.
+- A connected structure containing landmark markets or towers receives at most one flag, with towers taking priority.
 - Empty cells enclosed by buildings on at least three sides become planted courtyards.
 - Two buildings at least two floors tall may bridge across a one-cell path or plaza.
 - Landmark harbors receive piers and pilings.
@@ -253,16 +257,19 @@ When a ground-floor landmark edit needs generation, the main thread sends both t
 
 The automated tests assert that:
 
-- Raised terrain is deterministic, contiguous, supported, and unbuildable.
+- Multiple raised terrain pieces are deterministic, contiguous, separated, supported, and unbuildable.
+- Generated buildings and user placement maintain one cell of cliff clearance.
+- Revealed land and cliffs remain after landmark deletion.
 - Routes never cross raised terrain or water.
 - Every harbor retains ocean access.
 - Cells outside a dirty patch remain byte-identical.
-- Removing a placement restores prior world layers.
+- Undo restores prior snapshots exactly, while a new deletion action preserves discovered land.
 - Floor edits do not alter terrain, routes, roles, or harbor masks.
 - Promoted infill emits no landmark influence.
 - Shared walls are omitted.
 - Taller neighbors expose only unmatched upper walls.
 - Roof rectangles cover every stack top exactly once.
+- Connected structures emit at most one landmark flag.
 - Bridge and courtyard motifs require the expected geometry.
 
 ## Code Map
