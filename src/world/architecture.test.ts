@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { architectureHash, compileArchitecture } from './architecture';
+import { architectureHash, compileArchitecture, orientGableFootprint } from './architecture';
 import { generateWorld } from './generator';
 import { CellRole, cellIndex, type SemanticSeed, type WorldIntent } from './types';
 
@@ -12,6 +12,12 @@ function architectureFor(seeds: SemanticSeed[]) {
 }
 
 describe('compileArchitecture', () => {
+  it('keeps elongated gables inside their world-space footprint', () => {
+    expect(orientGableFootprint(4, 1)).toEqual({ localWidth: 1, localDepth: 4, quarterTurns: 1 });
+    expect(orientGableFootprint(1, 4)).toEqual({ localWidth: 1, localDepth: 4, quarterTurns: 0 });
+    expect(orientGableFootprint(2, 2)).toEqual({ localWidth: 2, localDepth: 2, quarterTurns: 0 });
+    expect(orientGableFootprint(0.94, 0.5)).toEqual({ localWidth: 0.5, localDepth: 0.94, quarterTurns: 1 });
+  });
   it('combines adjacent stacks and removes their shared wall', () => {
     const plan = architectureFor([
       { id: 1, kind: 'home', x: 20, z: 20, rotation: 0, floors: 1 },

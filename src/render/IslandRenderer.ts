@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BUILDING_FLOOR_HEIGHT, compileArchitecture } from '../world/architecture';
+import { BUILDING_FLOOR_HEIGHT, compileArchitecture, orientGableFootprint } from '../world/architecture';
 import { hashCoordinates, hashUnit } from '../world/random';
 import {
   BASE_LAND_HEIGHT,
@@ -108,6 +108,12 @@ function createGableGeometry(): THREE.BufferGeometry {
   return geometry;
 }
 
+function createHipGeometry(): THREE.ConeGeometry {
+  const geometry = new THREE.ConeGeometry(0.707, 1, 4);
+  geometry.rotateY(Math.PI * 0.25);
+  return geometry;
+}
+
 function rotateOffset(x: number, z: number, rotation: number): { x: number; z: number } {
   const angle = rotation * Math.PI * 0.5;
   return {
@@ -166,7 +172,7 @@ export class IslandRenderer {
 
   private readonly boxGeometry = new THREE.BoxGeometry(1, 1, 1);
   private readonly gableGeometry = createGableGeometry();
-  private readonly hipGeometry = new THREE.ConeGeometry(0.71, 1, 4);
+  private readonly hipGeometry = createHipGeometry();
   private readonly towerGeometry = new THREE.CylinderGeometry(0.5, 0.56, 1, 9);
   private readonly towerRoofGeometry = new THREE.ConeGeometry(0.62, 1, 9);
   private readonly trunkGeometry = new THREE.CylinderGeometry(0.5, 0.58, 1, 6);
@@ -610,18 +616,18 @@ export class IslandRenderer {
           sx: roof.width * CELL_SIZE * 0.98,
           sy: roofHeight,
           sz: roof.depth * CELL_SIZE * 0.98,
-          ry: Math.PI * 0.25,
           color: roofColor,
         });
       } else {
+        const footprint = orientGableFootprint(roof.width, roof.depth);
         modules.gableRoofs.push({
           x: centerX,
           y: top + roofHeight / 2,
           z: centerZ,
-          sx: roof.width * CELL_SIZE * 0.98,
+          sx: footprint.localWidth * CELL_SIZE * 0.98,
           sy: roofHeight,
-          sz: roof.depth * CELL_SIZE * 0.98,
-          ry: roof.width > roof.depth ? Math.PI * 0.5 : 0,
+          sz: footprint.localDepth * CELL_SIZE * 0.98,
+          ry: footprint.quarterTurns * Math.PI * 0.5,
           color: roofColor,
         });
       }
@@ -707,6 +713,7 @@ export class IslandRenderer {
         const z = Math.floor(motif.cell / world.width);
         const position = this.cellPosition(x, z, world);
         const horizontal = CARDINAL_DIRECTIONS[motif.direction].x !== 0;
+        const bridgeRoof = orientGableFootprint(horizontal ? 0.94 : 0.5, horizontal ? 0.5 : 0.94);
         const y = world.heights[motif.cell] + BUILDING_FLOOR_HEIGHT * 1.48;
         const color = componentColors.get(architecture.stacks[motif.from].componentId) ?? WALL_COLORS[0];
         modules.bodies.push({
@@ -722,10 +729,10 @@ export class IslandRenderer {
           x: position.x,
           y: y + 0.34,
           z: position.z,
-          sx: horizontal ? CELL_SIZE * 1.18 : CELL_SIZE * 0.62,
+          sx: bridgeRoof.localWidth * CELL_SIZE,
           sy: 0.26,
-          sz: horizontal ? CELL_SIZE * 0.62 : CELL_SIZE * 1.18,
-          ry: horizontal ? Math.PI * 0.5 : 0,
+          sz: bridgeRoof.localDepth * CELL_SIZE,
+          ry: bridgeRoof.quarterTurns * Math.PI * 0.5,
           color: ROOF_COLORS[hashCoordinates(motif.cell, world.worldSeed, 0x88a1) % ROOF_COLORS.length],
         });
       } else if (motif.type === 'courtyard') {
@@ -1070,7 +1077,6 @@ export class IslandRenderer {
     const roof = new THREE.Mesh(roofGeometry, this.ghostRoofMaterial);
     roof.position.y = bodyHeight + 0.22;
     roof.scale.set(CELL_SIZE * 0.85, 0.44, CELL_SIZE * 0.78);
-    if (tool === 'market') roof.rotation.y = Math.PI * 0.25;
     this.ghostModel.add(roof);
     this.ghostModel.rotation.y = rotation * Math.PI * 0.5;
   }

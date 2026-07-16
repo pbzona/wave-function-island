@@ -10,6 +10,18 @@ import {
 
 export const BUILDING_FLOOR_HEIGHT = 0.72;
 
+export interface GableFootprint {
+  localWidth: number;
+  localDepth: number;
+  quarterTurns: 0 | 1;
+}
+
+export function orientGableFootprint(worldWidth: number, worldDepth: number): GableFootprint {
+  return worldWidth > worldDepth
+    ? { localWidth: worldDepth, localDepth: worldWidth, quarterTurns: 1 }
+    : { localWidth: worldWidth, localDepth: worldDepth, quarterTurns: 0 };
+}
+
 const DIRECTIONS = [
   { x: 0, z: 1 },
   { x: 1, z: 0 },

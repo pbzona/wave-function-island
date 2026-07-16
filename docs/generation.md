@@ -216,6 +216,8 @@ Each orthogonal roof group is partitioned into rectangles:
 
 Long rectangles receive gables along their long axis. Only standalone market cells use hipped roofs; combined markets use aligned gable sections so irregular footprints do not become overlapping pyramids. Every roof is constrained to slightly inside the exact cells it owns, which prevents eaves from crossing into taller walls, neighboring roof sections, or cliffs. Irregular L- and T-shaped footprints naturally become several touching roof sections.
 
+Gable dimensions are expressed in world axes first, then swapped into local geometry axes before a quarter-turn. This detail matters because Three.js applies non-uniform scale before rotation; rotating an already elongated mesh would otherwise make a long roof extend perpendicular to its building. Bridge roofs use the same transform and terminate inside the gap between their two supporting facades.
+
 Adding an adjacent cell may recompose the whole connected building roof, but architecture outside that building remains unchanged.
 
 The pure compiler and its tests are in [`src/world/architecture.ts`](../src/world/architecture.ts).
