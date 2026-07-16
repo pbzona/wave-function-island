@@ -1,0 +1,700 @@
+import { hashCoordinates, hashUnit, valueNoise2D } from './random';
+import { solveSettlement, type SettlementInfluences } from './wfc';
+import {
+  CellRole,
+  GRID_SIZE,
+  TerrainType,
+  cellIndex,
+  type SeedKind,
+  type SemanticSeed,
+  type WorldIntent,
+  type WorldSnapshot,
+} from './types';
+
+interface SeedProfile {
+  radius: number;
+  density: number;
+  civic: number;
+  harbor: number;
+  rock: number;
+  green: number;
+  path: number;
+  elevation: number;
+}
+
+interface GridPoint {
+  x: number;
+  z: number;
+}
+
+interface RouteLink {
+  from: GridPoint;
+  to: GridPoint;
+  seed: number;
+}
+
+interface RoutePlan {
+  links: RouteLink[];
+  points: GridPoint[];
+}
+
+const SEED_PROFILES: Record<SeedKind, SeedProfile> = {
+  home: { radius: 2.35, density: 0.82, civic: 0.04, harbor: 0, rock: 0, green: 0.82, path: 0.4, elevation: 0.08 },
+  market: { radius: 2.9, density: 1, civic: 1.35, harbor: 0, rock: 0, green: 0.12, path: 1.05, elevation: 0 },
+  harbor: { radius: 2.6, density: 0.48, civic: 0.12, harbor: 1.5, rock: 0.2, green: 0, path: 0.78, elevation: -0.18 },
+  tower: { radius: 2.2, density: -0.5, civic: 0, harbor: 0, rock: 1.5, green: 0.24, path: 0.48, elevation: 1.35 },
+};
+
+const DIRECTIONS = [
+  { x: 0, z: 1 },
+  { x: 1, z: 0 },
+  { x: 0, z: -1 },
+  { x: -1, z: 0 },
+] as const;
+
+function clamp(value: number, minimum: number, maximum: number): number {
+  return Math.min(maximum, Math.max(minimum, value));
+}
+
+function smoothFalloff(distance: number, radius: number): number {
+  const value = clamp(1 - distance / radius, 0, 1);
+  return value * value * (3 - 2 * value);
+}
+
+function buildManhattanRoute(from: GridPoint, to: GridPoint, seed: number): GridPoint[] {
+  let x = from.x;
+  let z = from.z;
+  const points: GridPoint[] = [{ x, z }];
+  let guard = GRID_SIZE * 2;
+  while ((x !== to.x || z !== to.z) && guard > 0) {
+    guard -= 1;
+    const canMoveX = x !== to.x;
+    const canMoveZ = z !== to.z;
+    if (canMoveX && canMoveZ) {
+      const xDistance = Math.abs(to.x - x);
+      const zDistance = Math.abs(to.z - z);
+      const bias = xDistance / (xDistance + zDistance);
+      if (hashUnit(x, z, seed + guard) < bias) x += Math.sign(to.x - x);
+      else z += Math.sign(to.z - z);
+    } else if (canMoveX) {
+      x += Math.sign(to.x - x);
+    } else if (canMoveZ) {
+      z += Math.sign(to.z - z);
+    }
+    points.push({ x, z });
+  }
+  return points;
+}
+
+function nearestTargets(seed: SemanticSeed, previous: readonly SemanticSeed[], center: GridPoint): GridPoint[] {
+  const candidates: GridPoint[] = [center, ...previous.map(({ x, z }) => ({ x, z }))];
+  candidates.sort((a, b) => Math.hypot(seed.x - a.x, seed.z - a.z) - Math.hypot(seed.x - b.x, seed.z - b.z));
+  return seed.kind === 'market' && candidates.length > 1 ? candidates.slice(0, 2) : candidates.slice(0, 1);
+}
+
+function buildRoutePlan(seeds: readonly SemanticSeed[], center: GridPoint, worldSeed: number): RoutePlan {
+  const routeKeys = new Set<string>();
+  const links: RouteLink[] = [];
+  const sortedSeeds = [...seeds].sort((a, b) => a.id - b.id);
+  const previous: SemanticSeed[] = [];
+  for (const seed of sortedSeeds) {
+    for (const target of nearestTargets(seed, previous, center)) {
+      const routeSeed = worldSeed ^ seed.id ^ target.x * 31 ^ target.z * 131;
+      const route = buildManhattanRoute(seed, target, routeSeed);
+      links.push({ from: { x: seed.x, z: seed.z }, to: target, seed: routeSeed });
+      for (const point of route) routeKeys.add(`${point.x},${point.z}`);
+    }
+    previous.push(seed);
+  }
+  const points = [...routeKeys].map((key) => {
+    const [x, z] = key.split(',').map(Number);
+    return { x, z };
+  });
+  return { links, points };
+}
+
+function buildLandRoute(link: RouteLink, land: Uint8Array, width: number, height: number): GridPoint[] {
+  const count = width * height;
+  const start = cellIndex(link.from.x, link.from.z, width);
+  const target = cellIndex(link.to.x, link.to.z, width);
+  const parent = new Int32Array(count);
+  parent.fill(-2);
+  parent[start] = -1;
+  const queue = new Int32Array(count);
+  let queueStart = 0;
+  let queueEnd = 0;
+  queue[queueEnd] = start;
+  queueEnd += 1;
+  const directionOffset = Math.floor(hashUnit(link.from.x, link.from.z, link.seed) * DIRECTIONS.length);
+
+  while (queueStart < queueEnd && parent[target] === -2) {
+    const current = queue[queueStart];
+    queueStart += 1;
+    const x = current % width;
+    const z = Math.floor(current / width);
+    for (let step = 0; step < DIRECTIONS.length; step += 1) {
+      const direction = DIRECTIONS[(step + directionOffset) % DIRECTIONS.length];
+      const nx = x + direction.x;
+      const nz = z + direction.z;
+      if (nx < 0 || nz < 0 || nx >= width || nz >= height) continue;
+      const neighbor = cellIndex(nx, nz, width);
+      if (!land[neighbor] || parent[neighbor] !== -2) continue;
+      parent[neighbor] = current;
+      queue[queueEnd] = neighbor;
+      queueEnd += 1;
+    }
+  }
+
+  if (parent[target] === -2) {
+    return buildManhattanRoute(link.from, link.to, link.seed).filter((point) => land[cellIndex(point.x, point.z, width)]);
+  }
+
+  const route: GridPoint[] = [];
+  let current = target;
+  while (current >= 0) {
+    route.push({ x: current % width, z: Math.floor(current / width) });
+    current = parent[current];
+  }
+  return route.reverse();
+}
+
+function rebuildRoutesOnLand(plan: RoutePlan, land: Uint8Array, width: number, height: number): GridPoint[] {
+  const routeKeys = new Set<string>();
+  for (const link of plan.links) {
+    for (const point of buildLandRoute(link, land, width, height)) routeKeys.add(`${point.x},${point.z}`);
+  }
+  return [...routeKeys].map((key) => {
+    const [x, z] = key.split(',').map(Number);
+    return { x, z };
+  });
+}
+
+function hasSeedAt(seeds: readonly SemanticSeed[], x: number, z: number): boolean {
+  return seeds.some((seed) => seed.x === x && seed.z === z);
+}
+
+function applyHarborCarving(
+  land: Uint8Array,
+  harborAccessMask: Uint8Array,
+  seeds: readonly SemanticSeed[],
+  width: number,
+  height: number,
+): void {
+  for (const seed of seeds) {
+    if (seed.kind !== 'harbor') continue;
+    const direction = DIRECTIONS[seed.rotation % DIRECTIONS.length];
+    for (let z = Math.max(0, seed.z - 3); z <= Math.min(height - 1, seed.z + 3); z += 1) {
+      for (let x = Math.max(0, seed.x - 3); x <= Math.min(width - 1, seed.x + 3); x += 1) {
+        if (hasSeedAt(seeds, x, z)) continue;
+        const dx = x - seed.x;
+        const dz = z - seed.z;
+        const along = dx * direction.x + dz * direction.z;
+        const sideways = Math.abs(dx * direction.z - dz * direction.x);
+        if (along >= 0.75 && along <= 2.6 && sideways <= 1.45 - along * 0.18) {
+          const index = cellIndex(x, z, width);
+          land[index] = 0;
+          harborAccessMask[index] = 1;
+        }
+      }
+    }
+    land[cellIndex(seed.x, seed.z, width)] = 1;
+  }
+}
+
+interface HeapEntry {
+  cell: number;
+  cost: number;
+}
+
+function pushHeap(heap: HeapEntry[], entry: HeapEntry): void {
+  heap.push(entry);
+  let index = heap.length - 1;
+  while (index > 0) {
+    const parent = Math.floor((index - 1) / 2);
+    if (heap[parent].cost <= entry.cost) break;
+    heap[index] = heap[parent];
+    index = parent;
+  }
+  heap[index] = entry;
+}
+
+function popHeap(heap: HeapEntry[]): HeapEntry | undefined {
+  if (heap.length === 0) return undefined;
+  const root = heap[0];
+  const last = heap.pop();
+  if (!last || heap.length === 0) return root;
+  let index = 0;
+  while (true) {
+    const left = index * 2 + 1;
+    const right = left + 1;
+    if (left >= heap.length) break;
+    const child = right < heap.length && heap[right].cost < heap[left].cost ? right : left;
+    if (heap[child].cost >= last.cost) break;
+    heap[index] = heap[child];
+    index = child;
+  }
+  heap[index] = last;
+  return root;
+}
+
+function oceanConnectedWater(land: Uint8Array, width: number, height: number): Uint8Array {
+  const ocean = new Uint8Array(width * height);
+  const queue = new Int32Array(width * height);
+  let queueStart = 0;
+  let queueEnd = 0;
+  const enqueue = (x: number, z: number): void => {
+    const index = cellIndex(x, z, width);
+    if (land[index] || ocean[index]) return;
+    ocean[index] = 1;
+    queue[queueEnd] = index;
+    queueEnd += 1;
+  };
+  for (let x = 0; x < width; x += 1) {
+    enqueue(x, 0);
+    enqueue(x, height - 1);
+  }
+  for (let z = 1; z < height - 1; z += 1) {
+    enqueue(0, z);
+    enqueue(width - 1, z);
+  }
+  while (queueStart < queueEnd) {
+    const current = queue[queueStart];
+    queueStart += 1;
+    const x = current % width;
+    const z = Math.floor(current / width);
+    for (const direction of DIRECTIONS) {
+      const nx = x + direction.x;
+      const nz = z + direction.z;
+      if (nx >= 0 && nz >= 0 && nx < width && nz < height) enqueue(nx, nz);
+    }
+  }
+  return ocean;
+}
+
+function ensureHarborOceanAccess(
+  land: Uint8Array,
+  harborAccessMask: Uint8Array,
+  seeds: readonly SemanticSeed[],
+  width: number,
+  height: number,
+): void {
+  const seedCells = new Set(seeds.map((seed) => cellIndex(seed.x, seed.z, width)));
+  for (const harbor of seeds) {
+    if (harbor.kind !== 'harbor') continue;
+    const direction = DIRECTIONS[harbor.rotation % DIRECTIONS.length];
+    const frontX = harbor.x + direction.x;
+    const frontZ = harbor.z + direction.z;
+    if (frontX < 0 || frontZ < 0 || frontX >= width || frontZ >= height) continue;
+    const start = cellIndex(frontX, frontZ, width);
+    if (seedCells.has(start)) continue;
+    land[start] = 0;
+    harborAccessMask[start] = 1;
+    const ocean = oceanConnectedWater(land, width, height);
+    if (ocean[start]) continue;
+
+    const count = width * height;
+    const distances = new Float32Array(count);
+    distances.fill(Number.POSITIVE_INFINITY);
+    const parent = new Int32Array(count);
+    parent.fill(-1);
+    const heap: HeapEntry[] = [];
+    distances[start] = 0;
+    pushHeap(heap, { cell: start, cost: 0 });
+    let goal = -1;
+    const left = { x: -direction.z, z: direction.x };
+    const orderedDirections = [direction, left, { x: -left.x, z: -left.z }, { x: -direction.x, z: -direction.z }];
+
+    while (heap.length > 0) {
+      const entry = popHeap(heap);
+      if (!entry || entry.cost !== distances[entry.cell]) continue;
+      if (ocean[entry.cell]) {
+        goal = entry.cell;
+        break;
+      }
+      const x = entry.cell % width;
+      const z = Math.floor(entry.cell / width);
+      for (const step of orderedDirections) {
+        const nx = x + step.x;
+        const nz = z + step.z;
+        if (nx < 0 || nz < 0 || nx >= width || nz >= height) continue;
+        const neighbor = cellIndex(nx, nz, width);
+        if (seedCells.has(neighbor)) continue;
+        const forwardStep = step.x * direction.x + step.z * direction.z;
+        const along = (nx - harbor.x) * direction.x + (nz - harbor.z) * direction.z;
+        const movementPenalty = forwardStep < 0 ? 5 : forwardStep === 0 ? 1 : 0;
+        const behindPenalty = along < 1 ? 8 : 0;
+        const nextCost = entry.cost + (land[neighbor] ? 16 : 1) + movementPenalty + behindPenalty;
+        if (nextCost >= distances[neighbor]) continue;
+        distances[neighbor] = nextCost;
+        parent[neighbor] = entry.cell;
+        pushHeap(heap, { cell: neighbor, cost: nextCost });
+      }
+    }
+
+    let current = goal;
+    while (current >= 0 && current !== start) {
+      if (land[current]) {
+        land[current] = 0;
+        harborAccessMask[current] = 1;
+      }
+      current = parent[current];
+    }
+  }
+}
+
+interface CandidateLayers {
+  land: Uint8Array;
+  heights: Float32Array;
+  terrain: Uint8Array;
+  routeMask: Uint8Array;
+  harborAccessMask: Uint8Array;
+}
+
+function sameSeed(a: SemanticSeed | undefined, b: SemanticSeed | undefined): boolean {
+  return Boolean(
+    a
+    && b
+    && a.id === b.id
+    && a.kind === b.kind
+    && a.x === b.x
+    && a.z === b.z
+    && a.rotation === b.rotation,
+  );
+}
+
+function canReusePrevious(intent: WorldIntent, previousWorld?: WorldSnapshot, previousIntent?: WorldIntent): previousWorld is WorldSnapshot {
+  return Boolean(
+    previousWorld
+    && previousIntent
+    && previousWorld.worldSeed === intent.worldSeed
+    && previousIntent.worldSeed === intent.worldSeed
+    && previousWorld.width === GRID_SIZE
+    && previousWorld.height === GRID_SIZE,
+  );
+}
+
+function previousHarborsAreRetained(intent: WorldIntent, previousIntent?: WorldIntent): boolean {
+  if (!previousIntent) return false;
+  const currentById = new Map(intent.seeds.map((seed) => [seed.id, seed]));
+  return previousIntent.seeds
+    .filter((seed) => seed.kind === 'harbor')
+    .every((seed) => sameSeed(seed, currentById.get(seed.id)));
+}
+
+function createChangedMask(
+  intent: WorldIntent,
+  previousIntent: WorldIntent | undefined,
+  previousWorld: WorldSnapshot | undefined,
+  layers: CandidateLayers,
+): Uint8Array {
+  const count = GRID_SIZE * GRID_SIZE;
+  const changed = new Uint8Array(count);
+  if (!canReusePrevious(intent, previousWorld, previousIntent)) {
+    changed.fill(1);
+    return changed;
+  }
+
+  const previousById = new Map(previousIntent?.seeds.map((seed) => [seed.id, seed]));
+  const currentById = new Map(intent.seeds.map((seed) => [seed.id, seed]));
+  const changedSeeds: SemanticSeed[] = [];
+  for (const seed of intent.seeds) {
+    if (!sameSeed(seed, previousById.get(seed.id))) changedSeeds.push(seed);
+  }
+  for (const seed of previousIntent?.seeds ?? []) {
+    if (!sameSeed(seed, currentById.get(seed.id))) changedSeeds.push(seed);
+  }
+
+  for (const seed of changedSeeds) {
+    const radius = SEED_PROFILES[seed.kind].radius + 1.35;
+    const minimumX = Math.max(0, Math.floor(seed.x - radius));
+    const maximumX = Math.min(GRID_SIZE - 1, Math.ceil(seed.x + radius));
+    const minimumZ = Math.max(0, Math.floor(seed.z - radius));
+    const maximumZ = Math.min(GRID_SIZE - 1, Math.ceil(seed.z + radius));
+    for (let z = minimumZ; z <= maximumZ; z += 1) {
+      for (let x = minimumX; x <= maximumX; x += 1) {
+        if (Math.hypot(x - seed.x, z - seed.z) <= radius) changed[cellIndex(x, z, GRID_SIZE)] = 1;
+      }
+    }
+  }
+
+  for (let index = 0; index < count; index += 1) {
+    if (
+      layers.land[index] !== previousWorld.land[index]
+      || layers.terrain[index] !== previousWorld.terrain[index]
+      || layers.routeMask[index] !== previousWorld.routeMask[index]
+      || layers.harborAccessMask[index] !== previousWorld.harborAccessMask[index]
+      || Math.abs(layers.heights[index] - previousWorld.heights[index]) > 0.02
+    ) {
+      changed[index] = 1;
+    }
+  }
+
+  const expanded = changed.slice();
+  for (let z = 0; z < GRID_SIZE; z += 1) {
+    for (let x = 0; x < GRID_SIZE; x += 1) {
+      const index = cellIndex(x, z, GRID_SIZE);
+      if (!changed[index]) continue;
+      for (let dz = -1; dz <= 1; dz += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          const nx = x + dx;
+          const nz = z + dz;
+          if (nx >= 0 && nz >= 0 && nx < GRID_SIZE && nz < GRID_SIZE) expanded[cellIndex(nx, nz, GRID_SIZE)] = 1;
+        }
+      }
+    }
+  }
+  return expanded;
+}
+
+function freezeUnchangedLayers(changedMask: Uint8Array, previousWorld: WorldSnapshot, layers: CandidateLayers): void {
+  for (let index = 0; index < changedMask.length; index += 1) {
+    if (changedMask[index]) continue;
+    layers.land[index] = previousWorld.land[index];
+    layers.heights[index] = previousWorld.heights[index];
+    layers.terrain[index] = previousWorld.terrain[index];
+    layers.routeMask[index] = previousWorld.routeMask[index];
+    layers.harborAccessMask[index] = previousWorld.harborAccessMask[index];
+  }
+}
+
+function calculateInfluences(
+  width: number,
+  height: number,
+  seeds: readonly SemanticSeed[],
+  routes: readonly GridPoint[],
+): SettlementInfluences {
+  const count = width * height;
+  const influences: SettlementInfluences = {
+    density: new Float32Array(count),
+    civic: new Float32Array(count),
+    harbor: new Float32Array(count),
+    rock: new Float32Array(count),
+    green: new Float32Array(count),
+    path: new Float32Array(count),
+  };
+
+  for (let z = 0; z < height; z += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const index = cellIndex(x, z, width);
+      for (const seed of seeds) {
+        const profile = SEED_PROFILES[seed.kind];
+        const influence = smoothFalloff(Math.hypot(x - seed.x, z - seed.z), profile.radius + 0.9);
+        influences.density[index] += profile.density * influence;
+        influences.civic[index] += profile.civic * influence;
+        influences.harbor[index] += profile.harbor * influence;
+        influences.rock[index] += profile.rock * influence;
+        influences.green[index] += profile.green * influence;
+        influences.path[index] += profile.path * influence;
+      }
+      let routeDistance = Number.POSITIVE_INFINITY;
+      for (const route of routes) routeDistance = Math.min(routeDistance, Math.hypot(x - route.x, z - route.z));
+      if (routeDistance < 2.5) influences.path[index] += smoothFalloff(routeDistance, 2.5) * 1.3;
+      influences.density[index] = clamp(influences.density[index], 0, 2.4);
+      influences.civic[index] = clamp(influences.civic[index], 0, 2.2);
+      influences.harbor[index] = clamp(influences.harbor[index], 0, 2.2);
+      influences.rock[index] = clamp(influences.rock[index], 0, 2.3);
+      influences.green[index] = clamp(influences.green[index], 0, 2.2);
+      influences.path[index] = clamp(influences.path[index], 0, 2.4);
+    }
+  }
+  return influences;
+}
+
+export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot, previousIntent?: WorldIntent): WorldSnapshot {
+  const width = GRID_SIZE;
+  const height = GRID_SIZE;
+  const count = width * height;
+  const center = { x: Math.floor(width / 2), z: Math.floor(height / 2) };
+  const routePlan = buildRoutePlan(intent.seeds, center, intent.worldSeed);
+  const terrainRoutePoints = routePlan.points;
+
+  const landScore = new Float32Array(count);
+  const land = new Uint8Array(count);
+  const heights = new Float32Array(count);
+  const terrain = new Uint8Array(count);
+  const harborAccessMask = new Uint8Array(count);
+
+  for (let z = 0; z < height; z += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const index = cellIndex(x, z, width);
+      const centerDistance = Math.hypot(x - center.x, z - center.z);
+      const broadNoise = valueNoise2D(x * 0.29, z * 0.29, intent.worldSeed);
+      const detailNoise = valueNoise2D(x * 0.73, z * 0.73, intent.worldSeed ^ 0x51f2a43d);
+      let score = 3.65 - centerDistance + broadNoise * 0.9 + detailNoise * 0.22;
+
+      for (const seed of intent.seeds) {
+        const profile = SEED_PROFILES[seed.kind];
+        const direction = DIRECTIONS[seed.rotation % DIRECTIONS.length];
+        const centerShift = seed.kind === 'harbor' ? 0.8 : 0;
+        const sourceX = seed.x - direction.x * centerShift;
+        const sourceZ = seed.z - direction.z * centerShift;
+        const distance = Math.hypot(x - sourceX, z - sourceZ);
+        const seedNoise = valueNoise2D(x * 0.52, z * 0.52, intent.worldSeed ^ seed.id * 7919);
+        score = Math.max(score, profile.radius - distance + seedNoise * 0.42);
+      }
+
+      for (const route of terrainRoutePoints) {
+        const routeDistance = Math.hypot(x - route.x, z - route.z);
+        score = Math.max(score, 1.3 - routeDistance + broadNoise * 0.18);
+      }
+      landScore[index] = score;
+      land[index] = score > 0 ? 1 : 0;
+    }
+  }
+
+  for (const seed of intent.seeds) land[cellIndex(seed.x, seed.z, width)] = 1;
+  applyHarborCarving(land, harborAccessMask, intent.seeds, width, height);
+  if (canReusePrevious(intent, previousWorld, previousIntent) && previousHarborsAreRetained(intent, previousIntent)) {
+    for (let index = 0; index < count; index += 1) {
+      if (!previousWorld.harborAccessMask[index]) continue;
+      const x = index % width;
+      const z = Math.floor(index / width);
+      if (hasSeedAt(intent.seeds, x, z)) continue;
+      land[index] = 0;
+      harborAccessMask[index] = 1;
+    }
+  }
+  ensureHarborOceanAccess(land, harborAccessMask, intent.seeds, width, height);
+  const routePoints = rebuildRoutesOnLand(routePlan, land, width, height);
+  const routeMask = new Uint8Array(count);
+  for (const point of routePoints) routeMask[cellIndex(point.x, point.z, width)] = 1;
+  const influences = calculateInfluences(width, height, intent.seeds, routePoints);
+
+  for (let z = 0; z < height; z += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const index = cellIndex(x, z, width);
+      if (!land[index]) continue;
+      const detail = valueNoise2D(x * 0.67, z * 0.67, intent.worldSeed ^ 0x75ca9d2b);
+      let elevation = 0.34 + clamp(landScore[index], 0, 4.8) * 0.21 + detail * 0.09;
+      for (const seed of intent.seeds) {
+        const profile = SEED_PROFILES[seed.kind];
+        const influence = smoothFalloff(Math.hypot(x - seed.x, z - seed.z), profile.radius);
+        elevation += profile.elevation * influence;
+        if (seed.kind === 'market' && influence > 0.25) elevation = elevation * (1 - influence * 0.72) + 0.62 * influence * 0.72;
+        if (seed.kind === 'harbor' && influence > 0.4) elevation = elevation * (1 - influence * 0.75) + 0.42 * influence * 0.75;
+      }
+      heights[index] = elevation;
+    }
+  }
+
+  for (let pass = 0; pass < 3; pass += 1) {
+    const previous = heights.slice();
+    for (let z = 1; z < height - 1; z += 1) {
+      for (let x = 1; x < width - 1; x += 1) {
+        const index = cellIndex(x, z, width);
+        if (!land[index]) continue;
+        let neighborTotal = 0;
+        let neighborCount = 0;
+        for (const direction of DIRECTIONS) {
+          const neighbor = cellIndex(x + direction.x, z + direction.z, width);
+          if (!land[neighbor]) continue;
+          neighborTotal += previous[neighbor];
+          neighborCount += 1;
+        }
+        if (neighborCount > 0) heights[index] = previous[index] * 0.74 + (neighborTotal / neighborCount) * 0.26;
+      }
+    }
+  }
+
+  for (const seed of intent.seeds) {
+    const index = cellIndex(seed.x, seed.z, width);
+    if (seed.kind === 'tower') heights[index] = Math.max(heights[index], 1.65);
+    if (seed.kind === 'market') heights[index] = 0.62;
+    if (seed.kind === 'harbor') heights[index] = 0.42;
+  }
+
+  for (let index = 0; index < count; index += 1) {
+    if (!land[index]) {
+      terrain[index] = TerrainType.Water;
+      continue;
+    }
+    heights[index] = Math.max(0.28, Math.round(heights[index] / 0.14) * 0.14);
+    const x = index % width;
+    const z = Math.floor(index / width);
+    let coastal = false;
+    for (const direction of DIRECTIONS) {
+      const nx = x + direction.x;
+      const nz = z + direction.z;
+      if (nx < 0 || nz < 0 || nx >= width || nz >= height || !land[cellIndex(nx, nz, width)]) coastal = true;
+    }
+    if (influences.rock[index] > 0.7 || heights[index] > 1.5) terrain[index] = TerrainType.Rock;
+    else if (coastal && heights[index] < 0.76) terrain[index] = TerrainType.Beach;
+    else terrain[index] = TerrainType.Grass;
+  }
+
+  const layers = { land, heights, terrain, routeMask, harborAccessMask };
+  const changedMask = createChangedMask(intent, previousIntent, previousWorld, layers);
+  const reusePrevious = canReusePrevious(intent, previousWorld, previousIntent);
+  if (reusePrevious) freezeUnchangedLayers(changedMask, previousWorld, layers);
+  const settlement = solveSettlement({
+    width,
+    height,
+    worldSeed: intent.worldSeed,
+    land,
+    heights,
+    terrain,
+    routeMask,
+    seeds: intent.seeds,
+    influences,
+    mutableMask: changedMask,
+    fixedRoles: reusePrevious ? previousWorld.roles : undefined,
+  });
+
+  for (const seed of intent.seeds) {
+    const index = cellIndex(seed.x, seed.z, width);
+    let role = CellRole.Home;
+    if (seed.kind === 'market') role = CellRole.Plaza;
+    else if (seed.kind === 'harbor') role = CellRole.Warehouse;
+    else if (seed.kind === 'tower') role = CellRole.Rock;
+    settlement.roles[index] = role;
+    const traceIndex = settlement.collapseOrder[index];
+    if (traceIndex >= 0) {
+      settlement.trace[traceIndex] = {
+        cell: index,
+        state: role,
+        candidateMask: 1 << role,
+        domainSize: 1,
+        entropy: 0,
+        forced: true,
+      };
+    }
+  }
+
+  return {
+    width,
+    height,
+    worldSeed: intent.worldSeed,
+    land,
+    heights,
+    terrain,
+    roles: settlement.roles,
+    routeMask,
+    harborAccessMask,
+    changedMask,
+    collapseOrder: settlement.collapseOrder,
+    trace: settlement.trace,
+  };
+}
+
+export function worldHash(world: WorldSnapshot): number {
+  let hash = hashCoordinates(world.width, world.height, world.worldSeed);
+  for (let index = 0; index < world.land.length; index += 1) {
+    hash = Math.imul(
+      hash
+        ^ world.land[index]
+        ^ (world.roles[index] << 4)
+        ^ (world.terrain[index] << 8)
+        ^ (world.routeMask[index] << 12)
+        ^ (world.harborAccessMask[index] << 13)
+        ^ (world.changedMask[index] << 14),
+      16777619,
+    ) >>> 0;
+    hash = Math.imul(hash ^ Math.round(world.heights[index] * 100), 16777619) >>> 0;
+    hash = Math.imul(hash ^ (world.collapseOrder[index] + 1), 16777619) >>> 0;
+  }
+  for (const event of world.trace) {
+    hash = Math.imul(hash ^ event.cell ^ (event.state << 12) ^ event.candidateMask, 16777619) >>> 0;
+    hash = Math.imul(hash ^ event.domainSize ^ (event.forced ? 0x5bd1e995 : 0), 16777619) >>> 0;
+  }
+  return hash >>> 0;
+}

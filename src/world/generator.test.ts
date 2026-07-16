@@ -1,0 +1,213 @@
+import { describe, expect, it } from 'vitest';
+import { generateWorld, worldHash } from './generator';
+import { CellRole, GRID_SIZE, cellIndex, type WorldIntent } from './types';
+
+const DIRECTIONS = [
+  { x: 0, z: 1 },
+  { x: 1, z: 0 },
+  { x: 0, z: -1 },
+  { x: -1, z: 0 },
+] as const;
+
+function harborHasOceanAccess(world: ReturnType<typeof generateWorld>, x: number, z: number, rotation: number): boolean {
+  const direction = DIRECTIONS[rotation % DIRECTIONS.length];
+  const startX = x + direction.x;
+  const startZ = z + direction.z;
+  if (startX < 0 || startZ < 0 || startX >= world.width || startZ >= world.height) return true;
+  const start = cellIndex(startX, startZ, world.width);
+  if (world.land[start]) return false;
+  const visited = new Uint8Array(world.land.length);
+  const queue = [start];
+  visited[start] = 1;
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (current === undefined) break;
+    const currentX = current % world.width;
+    const currentZ = Math.floor(current / world.width);
+    if (currentX === 0 || currentZ === 0 || currentX === world.width - 1 || currentZ === world.height - 1) return true;
+    for (const step of DIRECTIONS) {
+      const neighbor = cellIndex(currentX + step.x, currentZ + step.z, world.width);
+      if (world.land[neighbor] || visited[neighbor]) continue;
+      visited[neighbor] = 1;
+      queue.push(neighbor);
+    }
+  }
+  return false;
+}
+
+const intent: WorldIntent = {
+  worldSeed: 123456,
+  seeds: [
+    { id: 1, kind: 'home', x: 24, z: 20, rotation: 3 },
+    { id: 2, kind: 'market', x: 18, z: 22, rotation: 0 },
+    { id: 3, kind: 'harbor', x: 20, z: 26, rotation: 0 },
+    { id: 4, kind: 'tower', x: 16, z: 18, rotation: 2 },
+  ],
+};
+
+describe('generateWorld', () => {
+  it('is deterministic for the same intent', () => {
+    expect(worldHash(generateWorld(intent))).toBe(worldHash(generateWorld(intent)));
+  });
+
+  it('keeps every semantic seed on land with its landmark role', () => {
+    const world = generateWorld(intent);
+    const expectedRoles = [CellRole.Home, CellRole.Plaza, CellRole.Warehouse, CellRole.Rock];
+    intent.seeds.forEach((seed, index) => {
+      const cell = cellIndex(seed.x, seed.z, GRID_SIZE);
+      expect(world.land[cell]).toBe(1);
+      expect(world.roles[cell]).toBe(expectedRoles[index]);
+    });
+  });
+
+  it('creates a real collapse trace without unresolved land cells', () => {
+    const world = generateWorld(intent);
+    expect(world.trace.length).toBeGreaterThan(20);
+    for (let index = 0; index < world.land.length; index += 1) {
+      if (!world.land[index]) continue;
+      expect(world.roles[index]).not.toBe(CellRole.Water);
+      expect(world.collapseOrder[index]).toBeGreaterThanOrEqual(0);
+      expect(world.trace[world.collapseOrder[index]].cell).toBe(index);
+      expect(world.trace[world.collapseOrder[index]].state).toBe(world.roles[index]);
+    }
+  });
+
+  it('keeps planned routes on land and preserves water in front of a harbor', () => {
+    const world = generateWorld(intent);
+    for (let index = 0; index < world.routeMask.length; index += 1) {
+      if (world.routeMask[index]) expect(world.land[index]).toBe(1);
+    }
+    const harbor = intent.seeds.find((seed) => seed.kind === 'harbor');
+    expect(harbor).toBeDefined();
+    if (!harbor) return;
+    const waterInFront = cellIndex(harbor.x, harbor.z + 1, GRID_SIZE);
+    expect(world.land[waterInFront]).toBe(0);
+    expect(harborHasOceanAccess(world, harbor.x, harbor.z, harbor.rotation)).toBe(true);
+    for (let index = 0; index < world.harborAccessMask.length; index += 1) {
+      if (world.harborAccessMask[index]) expect(world.land[index]).toBe(0);
+    }
+  });
+
+  it('freezes terrain and settlement roles outside the latest local patch', () => {
+    const beforeIntent: WorldIntent = {
+      worldSeed: 77123,
+      seeds: [{ id: 1, kind: 'home', x: 23, z: 20, rotation: 3 }],
+    };
+    const afterIntent: WorldIntent = {
+      worldSeed: beforeIntent.worldSeed,
+      seeds: [...beforeIntent.seeds, { id: 2, kind: 'market', x: 18, z: 21, rotation: 1 }],
+    };
+    const before = generateWorld(beforeIntent);
+    const after = generateWorld(afterIntent, before, beforeIntent);
+    let changedCells = 0;
+
+    for (let index = 0; index < after.changedMask.length; index += 1) {
+      if (after.changedMask[index]) {
+        changedCells += 1;
+        if (after.land[index]) {
+          expect(after.collapseOrder[index]).toBeGreaterThanOrEqual(0);
+          expect(after.trace[after.collapseOrder[index]].cell).toBe(index);
+        }
+        continue;
+      }
+      expect(after.land[index]).toBe(before.land[index]);
+      expect(after.heights[index]).toBe(before.heights[index]);
+      expect(after.terrain[index]).toBe(before.terrain[index]);
+      expect(after.roles[index]).toBe(before.roles[index]);
+      expect(after.routeMask[index]).toBe(before.routeMask[index]);
+      if (after.land[index]) expect(after.collapseOrder[index]).toBe(-2);
+    }
+    expect(changedCells).toBeGreaterThan(0);
+    expect(changedCells).toBeLessThan(180);
+  });
+
+  it('restores the same world layers when the latest placement is removed', () => {
+    const beforeIntent: WorldIntent = {
+      worldSeed: 44219,
+      seeds: [
+        { id: 1, kind: 'home', x: 22, z: 20, rotation: 3 },
+        { id: 2, kind: 'harbor', x: 24, z: 22, rotation: 1 },
+      ],
+    };
+    const afterIntent: WorldIntent = {
+      worldSeed: beforeIntent.worldSeed,
+      seeds: [...beforeIntent.seeds, { id: 3, kind: 'market', x: 18, z: 20, rotation: 1 }],
+    };
+    const before = generateWorld(beforeIntent);
+    const after = generateWorld(afterIntent, before, beforeIntent);
+    const restored = generateWorld(beforeIntent, after, afterIntent);
+
+    expect(restored.land).toEqual(before.land);
+    expect(restored.heights).toEqual(before.heights);
+    expect(restored.terrain).toEqual(before.terrain);
+    expect(restored.roles).toEqual(before.roles);
+    expect(restored.routeMask).toEqual(before.routeMask);
+    expect(restored.harborAccessMask).toEqual(before.harborAccessMask);
+  });
+
+  it('opens a protected sea lane when later growth surrounds a harbor', () => {
+    const crowdedHarbor: WorldIntent = {
+      worldSeed: 8128,
+      seeds: [
+        { id: 1, kind: 'harbor', x: 23, z: 20, rotation: 1 },
+        { id: 2, kind: 'market', x: 27, z: 18, rotation: 3 },
+        { id: 3, kind: 'home', x: 28, z: 20, rotation: 3 },
+        { id: 4, kind: 'home', x: 27, z: 23, rotation: 2 },
+        { id: 5, kind: 'tower', x: 25, z: 24, rotation: 2 },
+      ],
+    };
+    const world = generateWorld(crowdedHarbor);
+    expect(harborHasOceanAccess(world, 23, 20, 1)).toBe(true);
+    expect(world.harborAccessMask.some((value) => value === 1)).toBe(true);
+  });
+
+  it('gives each landmark a distinct neighborhood signature', () => {
+    const world = generateWorld(intent);
+    const countNearby = (x: number, z: number, roles: CellRole[]): number => {
+      let count = 0;
+      for (let dz = -3; dz <= 3; dz += 1) {
+        for (let dx = -3; dx <= 3; dx += 1) {
+          if (dx === 0 && dz === 0) continue;
+          const cell = cellIndex(x + dx, z + dz, GRID_SIZE);
+          if (roles.includes(world.roles[cell] as CellRole)) count += 1;
+        }
+      }
+      return count;
+    };
+
+    expect(countNearby(24, 20, [CellRole.Home, CellRole.Garden])).toBeGreaterThan(1);
+    expect(countNearby(18, 22, [CellRole.Plaza, CellRole.Shop])).toBeGreaterThan(1);
+    expect(countNearby(20, 26, [CellRole.Dock, CellRole.Warehouse])).toBeGreaterThan(0);
+    expect(countNearby(16, 18, [CellRole.Rock, CellRole.Trees])).toBeGreaterThan(1);
+  });
+
+  it('preserves core invariants across varied landmark mixes', () => {
+    const kinds = ['home', 'market', 'harbor', 'tower'] as const;
+    for (let sample = 0; sample < 12; sample += 1) {
+      const occupied = new Set<string>();
+      const seeds = Array.from({ length: sample + 3 }, (_, index) => {
+        let x = 9 + ((index * 7 + sample * 3) % 23);
+        let z = 9 + ((index * 11 + sample * 5) % 23);
+        while (occupied.has(`${x},${z}`)) {
+          x = 9 + ((x - 8) % 23);
+          z = 9 + ((z - 7) % 23);
+        }
+        occupied.add(`${x},${z}`);
+        return { id: index + 1, kind: kinds[(index + sample) % kinds.length], x, z, rotation: (index + sample) % 4 };
+      });
+      const world = generateWorld({ worldSeed: 9000 + sample, seeds });
+
+      for (let index = 0; index < world.land.length; index += 1) {
+        if (world.routeMask[index]) expect(world.land[index]).toBe(1);
+        if (!world.land[index]) continue;
+        const order = world.collapseOrder[index];
+        expect(order).toBeGreaterThanOrEqual(0);
+        expect(world.trace[order].cell).toBe(index);
+        expect(world.trace[order].state).toBe(world.roles[index]);
+      }
+      for (const seed of seeds) {
+        if (seed.kind === 'harbor') expect(harborHasOceanAccess(world, seed.x, seed.z, seed.rotation)).toBe(true);
+      }
+    }
+  });
+});

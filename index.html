@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#8bd8d1" />
+    <meta name="description" content="Grow a tiny procedural island village with semantic buildings and wave function collapse." />
+    <title>Wave Function Island</title>
+  </head>
+  <body>
+    <main id="app">
+      <canvas id="island-canvas" aria-label="Interactive procedural island"></canvas>
+
+      <header class="masthead">
+        <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
+        <div>
+          <h1>Wave Function Island</h1>
+          <p>Build gently. The island listens.</p>
+        </div>
+      </header>
+
+      <nav class="utility-bar" aria-label="World controls">
+        <button class="icon-button" id="undo-button" type="button" aria-label="Undo" title="Undo (Z)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4 12l5 5M5 12h8a6 6 0 0 1 6 6" /></svg>
+        </button>
+        <button class="icon-button" id="redo-button" type="button" aria-label="Redo" title="Redo (Shift+Z)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 7 5 5-5 5m4-5h-8a6 6 0 0 0-6 6" /></svg>
+        </button>
+        <span class="utility-divider" aria-hidden="true"></span>
+        <button class="icon-button inspect-button" id="inspect-button" type="button" aria-pressed="false" aria-label="Inspect generation" title="Inspect generation (I)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6Z" /></svg>
+        </button>
+        <button class="icon-button" id="new-button" type="button" aria-label="Create a new island" title="New island">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15c2-5 5-7 8-7s5 2 8 7M7 15h10M12 8V4m-3 2 3-2 3 2" /></svg>
+        </button>
+      </nav>
+
+      <section class="tool-dock" aria-label="Building palette">
+        <div class="tool-list" role="toolbar" aria-label="Choose what to place">
+          <button class="tool-button is-selected" data-tool="home" type="button" aria-pressed="true">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><path d="m5 15 11-9 11 9v12H5Z" /><path d="M12 27v-8h8v8M8 13h16" /></svg>
+            <span>Home</span><kbd>1</kbd>
+          </button>
+          <button class="tool-button" data-tool="market" type="button" aria-pressed="false">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 13h22l-3-7H8Z" /><path d="M7 13v14h18V13M4 27h24M12 18h8" /></svg>
+            <span>Market</span><kbd>2</kbd>
+          </button>
+          <button class="tool-button" data-tool="harbor" type="button" aria-pressed="false">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 4v20M10 9h12M8 16c0 7 3 11 8 11s8-4 8-11M5 20h5m12 0h5" /></svg>
+            <span>Harbor</span><kbd>3</kbd>
+          </button>
+          <button class="tool-button" data-tool="tower" type="button" aria-pressed="false">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9 28h14l-1-17H10Z" /><path d="M9 11V5l4 3 3-4 3 4 4-3v6M7 28h18" /></svg>
+            <span>Tower</span><kbd>4</kbd>
+          </button>
+          <span class="tool-divider" aria-hidden="true"></span>
+          <button class="tool-button erase-tool" data-tool="erase" type="button" aria-pressed="false">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><path d="m9 24-4-4L17 8l7 7-9 9Z" /><path d="m14 11 7 7M9 24h18" /></svg>
+            <span>Erase</span><kbd>5</kbd>
+          </button>
+        </div>
+      </section>
+
+      <aside class="inspect-panel" id="inspect-panel" aria-live="polite" hidden>
+        <div class="inspect-heading">
+          <span class="inspect-pulse" aria-hidden="true"></span>
+          <div><strong>Collapse trace</strong><small id="inspect-counter">Waiting for a wave</small></div>
+        </div>
+        <p id="inspect-description">Purple cells still hold possibilities. Resolved colors show the chosen settlement role.</p>
+        <div class="inspect-controls">
+          <button id="inspect-play-button" type="button">Pause</button>
+          <button id="inspect-step-button" type="button">Step</button>
+          <button id="inspect-restart-button" type="button">Replay</button>
+        </div>
+      </aside>
+
+      <div class="gesture-hint" id="gesture-hint">
+        <span><i class="mouse-icon" aria-hidden="true"></i>Click to build</span>
+        <span>Drag to orbit</span>
+        <span>Scroll to zoom</span>
+      </div>
+
+      <div class="status-message" id="status-message" role="status" aria-live="polite"></div>
+      <div class="loading-card" id="loading-card"><span></span>Finding the shoreline...</div>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
