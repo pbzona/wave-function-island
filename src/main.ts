@@ -179,6 +179,9 @@ class IslandApp {
     if (existing) return { valid: false, reason: 'There is already a landmark here.' };
     if (this.seeds.length >= 64) return { valid: false, reason: 'This island has reached its landmark limit.' };
     const index = cellIndex(cell.x, cell.z, this.currentWorld.width);
+    if (this.currentWorld.terrainLevels[index] > 0) {
+      return { valid: false, reason: 'Raised terrain is a natural feature for now.' };
+    }
     if (this.currentWorld.harborAccessMask[index]) {
       return { valid: false, reason: 'Keep this water clear so the harbor can reach the open sea.' };
     }

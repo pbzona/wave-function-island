@@ -1,6 +1,8 @@
 export const GRID_SIZE = 41;
 export const CELL_SIZE = 1.28;
 export const WATER_LEVEL = 0;
+export const BASE_LAND_HEIGHT = 0.42;
+export const TERRAIN_LEVEL_HEIGHT = CELL_SIZE;
 
 export type SeedKind = 'home' | 'market' | 'harbor' | 'tower';
 export type ToolKind = SeedKind | 'erase';
@@ -53,6 +55,7 @@ export interface WorldSnapshot {
   height: number;
   worldSeed: number;
   land: Uint8Array;
+  terrainLevels: Uint8Array;
   heights: Float32Array;
   terrain: Uint8Array;
   roles: Uint8Array;

@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { generateWorld, worldHash } from './generator';
-import { CellRole, GRID_SIZE, cellIndex, type WorldIntent } from './types';
+import {
+  BASE_LAND_HEIGHT,
+  CellRole,
+  GRID_SIZE,
+  TERRAIN_LEVEL_HEIGHT,
+  cellIndex,
+  type WorldIntent,
+} from './types';
 
 const DIRECTIONS = [
   { x: 0, z: 1 },
@@ -35,6 +42,25 @@ function harborHasOceanAccess(world: ReturnType<typeof generateWorld>, x: number
   return false;
 }
 
+function isConnectedCellSet(cells: number[], width: number): boolean {
+  if (cells.length === 0) return true;
+  const remaining = new Set(cells);
+  const queue = [cells[0]];
+  remaining.delete(cells[0]);
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (current === undefined) break;
+    const x = current % width;
+    const z = Math.floor(current / width);
+    for (const direction of DIRECTIONS) {
+      const neighbor = cellIndex(x + direction.x, z + direction.z, width);
+      if (!remaining.delete(neighbor)) continue;
+      queue.push(neighbor);
+    }
+  }
+  return remaining.size === 0;
+}
+
 const intent: WorldIntent = {
   worldSeed: 123456,
   seeds: [
@@ -46,6 +72,24 @@ const intent: WorldIntent = {
 };
 
 describe('generateWorld', () => {
+  it('generates a compact deterministic stack of terrain on every base island', () => {
+    for (let sample = 0; sample < 16; sample += 1) {
+      const world = generateWorld({ worldSeed: 31000 + sample, seeds: [] });
+      const raised = [...world.terrainLevels.keys()].filter((index) => world.terrainLevels[index] >= 1);
+      const upperTier = raised.filter((index) => world.terrainLevels[index] >= 2);
+      expect(raised.length, `world seed ${31000 + sample}`).toBeGreaterThanOrEqual(4);
+      expect(raised.length).toBeLessThanOrEqual(8);
+      expect(isConnectedCellSet(raised, world.width)).toBe(true);
+      expect(upperTier.length).toBeLessThanOrEqual(3);
+      expect(isConnectedCellSet(upperTier, world.width)).toBe(true);
+      for (const index of raised) {
+        expect(world.land[index]).toBe(1);
+        expect(world.heights[index]).toBeCloseTo(BASE_LAND_HEIGHT + world.terrainLevels[index] * TERRAIN_LEVEL_HEIGHT, 5);
+        expect([CellRole.Open, CellRole.Trees, CellRole.Rock]).toContain(world.roles[index]);
+      }
+    }
+  });
+
   it('is deterministic for the same intent', () => {
     expect(worldHash(generateWorld(intent))).toBe(worldHash(generateWorld(intent)));
   });
@@ -199,6 +243,7 @@ describe('generateWorld', () => {
 
       for (let index = 0; index < world.land.length; index += 1) {
         if (world.routeMask[index]) expect(world.land[index]).toBe(1);
+        if (world.routeMask[index]) expect(world.terrainLevels[index]).toBe(0);
         if (!world.land[index]) continue;
         const order = world.collapseOrder[index];
         expect(order).toBeGreaterThanOrEqual(0);
@@ -206,7 +251,13 @@ describe('generateWorld', () => {
         expect(world.trace[order].state).toBe(world.roles[index]);
       }
       for (const seed of seeds) {
-        if (seed.kind === 'harbor') expect(harborHasOceanAccess(world, seed.x, seed.z, seed.rotation)).toBe(true);
+        expect(world.terrainLevels[cellIndex(seed.x, seed.z, world.width)]).toBe(0);
+        if (seed.kind === 'harbor') {
+          expect(
+            harborHasOceanAccess(world, seed.x, seed.z, seed.rotation),
+            `sample ${sample}, harbor ${seed.id} at ${seed.x},${seed.z}`,
+          ).toBe(true);
+        }
       }
     }
   });

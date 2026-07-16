@@ -2,7 +2,9 @@ import { hashCoordinates, hashUnit, valueNoise2D } from './random';
 import { solveSettlement, type SettlementInfluences } from './wfc';
 import {
   CellRole,
+  BASE_LAND_HEIGHT,
   GRID_SIZE,
+  TERRAIN_LEVEL_HEIGHT,
   TerrainType,
   cellIndex,
   type SeedKind,
@@ -19,7 +21,6 @@ interface SeedProfile {
   rock: number;
   green: number;
   path: number;
-  elevation: number;
 }
 
 interface GridPoint {
@@ -39,10 +40,10 @@ interface RoutePlan {
 }
 
 const SEED_PROFILES: Record<SeedKind, SeedProfile> = {
-  home: { radius: 2.35, density: 0.82, civic: 0.04, harbor: 0, rock: 0, green: 0.82, path: 0.4, elevation: 0.08 },
-  market: { radius: 2.9, density: 1, civic: 1.35, harbor: 0, rock: 0, green: 0.12, path: 1.05, elevation: 0 },
-  harbor: { radius: 2.6, density: 0.48, civic: 0.12, harbor: 1.5, rock: 0.2, green: 0, path: 0.78, elevation: -0.18 },
-  tower: { radius: 2.2, density: -0.5, civic: 0, harbor: 0, rock: 1.5, green: 0.24, path: 0.48, elevation: 1.35 },
+  home: { radius: 2.35, density: 0.82, civic: 0.04, harbor: 0, rock: 0, green: 0.82, path: 0.4 },
+  market: { radius: 2.9, density: 1, civic: 1.35, harbor: 0, rock: 0, green: 0.12, path: 1.05 },
+  harbor: { radius: 2.6, density: 0.48, civic: 0.12, harbor: 1.5, rock: 0.2, green: 0, path: 0.78 },
+  tower: { radius: 2.2, density: -0.5, civic: 0, harbor: 0, rock: 1.5, green: 0.24, path: 0.48 },
 };
 
 const DIRECTIONS = [
@@ -59,6 +60,119 @@ function clamp(value: number, minimum: number, maximum: number): number {
 function smoothFalloff(distance: number, radius: number): number {
   const value = clamp(1 - distance / radius, 0, 1);
   return value * value * (3 - 2 * value);
+}
+
+function groundRemainsConnected(baseLand: Uint8Array, raisedCells: Set<number>, width: number, height: number): boolean {
+  let start = -1;
+  let groundCount = 0;
+  for (let index = 0; index < baseLand.length; index += 1) {
+    if (!baseLand[index] || raisedCells.has(index)) continue;
+    groundCount += 1;
+    if (start < 0) start = index;
+  }
+  if (start < 0 || groundCount < 12) return false;
+  const visited = new Uint8Array(baseLand.length);
+  const queue = new Int32Array(baseLand.length);
+  let queueStart = 0;
+  let queueEnd = 1;
+  let reached = 0;
+  queue[0] = start;
+  visited[start] = 1;
+  while (queueStart < queueEnd) {
+    const current = queue[queueStart];
+    queueStart += 1;
+    reached += 1;
+    const x = current % width;
+    const z = Math.floor(current / width);
+    for (const direction of DIRECTIONS) {
+      const nx = x + direction.x;
+      const nz = z + direction.z;
+      if (nx < 0 || nz < 0 || nx >= width || nz >= height) continue;
+      const neighbor = cellIndex(nx, nz, width);
+      if (!baseLand[neighbor] || raisedCells.has(neighbor) || visited[neighbor]) continue;
+      visited[neighbor] = 1;
+      queue[queueEnd] = neighbor;
+      queueEnd += 1;
+    }
+  }
+  return reached === groundCount;
+}
+
+function generateTerrainLevels(
+  baseLand: Uint8Array,
+  blockedCells: ReadonlySet<number>,
+  width: number,
+  height: number,
+  worldSeed: number,
+): Uint8Array {
+  const levels = new Uint8Array(width * height);
+  const centerX = (width - 1) / 2;
+  const centerZ = (height - 1) / 2;
+  const candidates: number[] = [];
+  for (let z = 1; z < height - 1; z += 1) {
+    for (let x = 1; x < width - 1; x += 1) {
+      const index = cellIndex(x, z, width);
+      if (!baseLand[index] || blockedCells.has(index) || Math.hypot(x - centerX, z - centerZ) < 1.6) continue;
+      const landNeighbors = DIRECTIONS.filter(
+        (direction) => baseLand[cellIndex(x + direction.x, z + direction.z, width)] !== 0,
+      ).length;
+      if (landNeighbors >= 3) candidates.push(index);
+    }
+  }
+  candidates.sort((a, b) => hashCoordinates(a, worldSeed, 0x7135) - hashCoordinates(b, worldSeed, 0x7135));
+  const targetSize = 4 + Math.floor(hashUnit(worldSeed, 17, 0xa731) * 5);
+  let plateau = new Set<number>();
+
+  for (const candidate of candidates) {
+    const selected = new Set<number>([candidate]);
+    let viable: Set<number> | undefined;
+    while (selected.size < targetSize) {
+      const frontier = new Set<number>();
+      for (const current of selected) {
+        const x = current % width;
+        const z = Math.floor(current / width);
+        for (const direction of DIRECTIONS) {
+          const neighbor = cellIndex(x + direction.x, z + direction.z, width);
+          if (!selected.has(neighbor) && candidates.includes(neighbor)) frontier.add(neighbor);
+        }
+      }
+      if (frontier.size === 0) break;
+      const next = [...frontier].sort(
+        (a, b) => hashCoordinates(a, worldSeed ^ selected.size * 7919, 0x29d3) - hashCoordinates(b, worldSeed ^ selected.size * 7919, 0x29d3),
+      )[0];
+      selected.add(next);
+      if (selected.size >= 4 && groundRemainsConnected(baseLand, selected, width, height)) viable = new Set(selected);
+    }
+    if (viable) {
+      plateau = viable;
+      break;
+    }
+  }
+
+  for (const index of plateau) levels[index] = 1;
+  if (plateau.size > 0 && hashUnit(worldSeed, plateau.size, 0x993d) < 0.34) {
+    const targetTopSize = Math.min(plateau.size, 1 + Math.floor(hashUnit(worldSeed, 23, 0x44af) * 3));
+    const first = [...plateau].sort((a, b) => hashCoordinates(a, worldSeed, 0x1bc7) - hashCoordinates(b, worldSeed, 0x1bc7))[0];
+    const top = new Set<number>([first]);
+    while (top.size < targetTopSize) {
+      const frontier = new Set<number>();
+      for (const current of top) {
+        const x = current % width;
+        const z = Math.floor(current / width);
+        for (const direction of DIRECTIONS) {
+          const neighbor = cellIndex(x + direction.x, z + direction.z, width);
+          if (plateau.has(neighbor) && !top.has(neighbor)) frontier.add(neighbor);
+        }
+      }
+      if (frontier.size === 0) break;
+      const next = [...frontier].sort(
+        (a, b) => hashCoordinates(a, worldSeed ^ top.size * 3571, 0x7ca1) - hashCoordinates(b, worldSeed ^ top.size * 3571, 0x7ca1),
+      )[0];
+      top.add(next);
+    }
+    for (const index of top) levels[index] = 2;
+  }
+  return levels;
 }
 
 function buildManhattanRoute(from: GridPoint, to: GridPoint, seed: number): GridPoint[] {
@@ -113,7 +227,13 @@ function buildRoutePlan(seeds: readonly SemanticSeed[], center: GridPoint, world
   return { links, points };
 }
 
-function buildLandRoute(link: RouteLink, land: Uint8Array, width: number, height: number): GridPoint[] {
+function buildLandRoute(
+  link: RouteLink,
+  land: Uint8Array,
+  terrainLevels: Uint8Array,
+  width: number,
+  height: number,
+): GridPoint[] {
   const count = width * height;
   const start = cellIndex(link.from.x, link.from.z, width);
   const target = cellIndex(link.to.x, link.to.z, width);
@@ -138,7 +258,7 @@ function buildLandRoute(link: RouteLink, land: Uint8Array, width: number, height
       const nz = z + direction.z;
       if (nx < 0 || nz < 0 || nx >= width || nz >= height) continue;
       const neighbor = cellIndex(nx, nz, width);
-      if (!land[neighbor] || parent[neighbor] !== -2) continue;
+      if (!land[neighbor] || terrainLevels[neighbor] > 0 || parent[neighbor] !== -2) continue;
       parent[neighbor] = current;
       queue[queueEnd] = neighbor;
       queueEnd += 1;
@@ -146,7 +266,10 @@ function buildLandRoute(link: RouteLink, land: Uint8Array, width: number, height
   }
 
   if (parent[target] === -2) {
-    return buildManhattanRoute(link.from, link.to, link.seed).filter((point) => land[cellIndex(point.x, point.z, width)]);
+    return buildManhattanRoute(link.from, link.to, link.seed).filter((point) => {
+      const index = cellIndex(point.x, point.z, width);
+      return land[index] && terrainLevels[index] === 0;
+    });
   }
 
   const route: GridPoint[] = [];
@@ -158,10 +281,16 @@ function buildLandRoute(link: RouteLink, land: Uint8Array, width: number, height
   return route.reverse();
 }
 
-function rebuildRoutesOnLand(plan: RoutePlan, land: Uint8Array, width: number, height: number): GridPoint[] {
+function rebuildRoutesOnLand(
+  plan: RoutePlan,
+  land: Uint8Array,
+  terrainLevels: Uint8Array,
+  width: number,
+  height: number,
+): GridPoint[] {
   const routeKeys = new Set<string>();
   for (const link of plan.links) {
-    for (const point of buildLandRoute(link, land, width, height)) routeKeys.add(`${point.x},${point.z}`);
+    for (const point of buildLandRoute(link, land, terrainLevels, width, height)) routeKeys.add(`${point.x},${point.z}`);
   }
   return [...routeKeys].map((key) => {
     const [x, z] = key.split(',').map(Number);
@@ -175,6 +304,7 @@ function hasSeedAt(seeds: readonly SemanticSeed[], x: number, z: number): boolea
 
 function applyHarborCarving(
   land: Uint8Array,
+  terrainLevels: Uint8Array,
   harborAccessMask: Uint8Array,
   seeds: readonly SemanticSeed[],
   width: number,
@@ -192,6 +322,7 @@ function applyHarborCarving(
         const sideways = Math.abs(dx * direction.z - dz * direction.x);
         if (along >= 0.75 && along <= 2.6 && sideways <= 1.45 - along * 0.18) {
           const index = cellIndex(x, z, width);
+          if (terrainLevels[index] > 0) continue;
           land[index] = 0;
           harborAccessMask[index] = 1;
         }
@@ -273,6 +404,7 @@ function oceanConnectedWater(land: Uint8Array, width: number, height: number): U
 
 function ensureHarborOceanAccess(
   land: Uint8Array,
+  terrainLevels: Uint8Array,
   harborAccessMask: Uint8Array,
   seeds: readonly SemanticSeed[],
   width: number,
@@ -286,7 +418,7 @@ function ensureHarborOceanAccess(
     const frontZ = harbor.z + direction.z;
     if (frontX < 0 || frontZ < 0 || frontX >= width || frontZ >= height) continue;
     const start = cellIndex(frontX, frontZ, width);
-    if (seedCells.has(start)) continue;
+    if (seedCells.has(start) || terrainLevels[start] > 0) continue;
     land[start] = 0;
     harborAccessMask[start] = 1;
     const ocean = oceanConnectedWater(land, width, height);
@@ -318,7 +450,7 @@ function ensureHarborOceanAccess(
         const nz = z + step.z;
         if (nx < 0 || nz < 0 || nx >= width || nz >= height) continue;
         const neighbor = cellIndex(nx, nz, width);
-        if (seedCells.has(neighbor)) continue;
+        if (seedCells.has(neighbor) || terrainLevels[neighbor] > 0) continue;
         const forwardStep = step.x * direction.x + step.z * direction.z;
         const along = (nx - harbor.x) * direction.x + (nz - harbor.z) * direction.z;
         const movementPenalty = forwardStep < 0 ? 5 : forwardStep === 0 ? 1 : 0;
@@ -344,6 +476,7 @@ function ensureHarborOceanAccess(
 
 interface CandidateLayers {
   land: Uint8Array;
+  terrainLevels: Uint8Array;
   heights: Float32Array;
   terrain: Uint8Array;
   routeMask: Uint8Array;
@@ -420,6 +553,7 @@ function createChangedMask(
   for (let index = 0; index < count; index += 1) {
     if (
       layers.land[index] !== previousWorld.land[index]
+      || layers.terrainLevels[index] !== previousWorld.terrainLevels[index]
       || layers.terrain[index] !== previousWorld.terrain[index]
       || layers.routeMask[index] !== previousWorld.routeMask[index]
       || layers.harborAccessMask[index] !== previousWorld.harborAccessMask[index]
@@ -450,6 +584,7 @@ function freezeUnchangedLayers(changedMask: Uint8Array, previousWorld: WorldSnap
   for (let index = 0; index < changedMask.length; index += 1) {
     if (changedMask[index]) continue;
     layers.land[index] = previousWorld.land[index];
+    layers.terrainLevels[index] = previousWorld.terrainLevels[index];
     layers.heights[index] = previousWorld.heights[index];
     layers.terrain[index] = previousWorld.terrain[index];
     layers.routeMask[index] = previousWorld.routeMask[index];
@@ -508,7 +643,7 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
   const routePlan = buildRoutePlan(intent.seeds, center, intent.worldSeed);
   const terrainRoutePoints = routePlan.points;
 
-  const landScore = new Float32Array(count);
+  const baseLand = new Uint8Array(count);
   const land = new Uint8Array(count);
   const heights = new Float32Array(count);
   const terrain = new Uint8Array(count);
@@ -520,7 +655,9 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
       const centerDistance = Math.hypot(x - center.x, z - center.z);
       const broadNoise = valueNoise2D(x * 0.29, z * 0.29, intent.worldSeed);
       const detailNoise = valueNoise2D(x * 0.73, z * 0.73, intent.worldSeed ^ 0x51f2a43d);
-      let score = 3.65 - centerDistance + broadNoise * 0.9 + detailNoise * 0.22;
+      const baseScore = 4.25 - centerDistance + broadNoise * 0.9 + detailNoise * 0.22;
+      baseLand[index] = baseScore > 0 ? 1 : 0;
+      let score = baseScore;
 
       for (const seed of intent.seeds) {
         const profile = SEED_PROFILES[seed.kind];
@@ -537,78 +674,48 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
         const routeDistance = Math.hypot(x - route.x, z - route.z);
         score = Math.max(score, 1.3 - routeDistance + broadNoise * 0.18);
       }
-      landScore[index] = score;
       land[index] = score > 0 ? 1 : 0;
     }
   }
 
+  const blockedTerrainCells = new Set(intent.seeds.map((seed) => cellIndex(seed.x, seed.z, width)));
+  for (const seed of intent.seeds) {
+    if (seed.kind !== 'harbor') continue;
+    const direction = DIRECTIONS[seed.rotation % DIRECTIONS.length];
+    const perpendicular = { x: -direction.z, z: direction.x };
+    for (let distance = 1; distance <= 3; distance += 1) {
+      for (let side = -1; side <= 1; side += 1) {
+        const x = seed.x + direction.x * distance + perpendicular.x * side;
+        const z = seed.z + direction.z * distance + perpendicular.z * side;
+        if (x >= 0 && z >= 0 && x < width && z < height) blockedTerrainCells.add(cellIndex(x, z, width));
+      }
+    }
+  }
+  const terrainLevels = generateTerrainLevels(baseLand, blockedTerrainCells, width, height, intent.worldSeed);
   for (const seed of intent.seeds) land[cellIndex(seed.x, seed.z, width)] = 1;
-  applyHarborCarving(land, harborAccessMask, intent.seeds, width, height);
+  applyHarborCarving(land, terrainLevels, harborAccessMask, intent.seeds, width, height);
   if (canReusePrevious(intent, previousWorld, previousIntent) && previousHarborsAreRetained(intent, previousIntent)) {
     for (let index = 0; index < count; index += 1) {
       if (!previousWorld.harborAccessMask[index]) continue;
       const x = index % width;
       const z = Math.floor(index / width);
-      if (hasSeedAt(intent.seeds, x, z)) continue;
+      if (hasSeedAt(intent.seeds, x, z) || terrainLevels[index] > 0) continue;
       land[index] = 0;
       harborAccessMask[index] = 1;
     }
   }
-  ensureHarborOceanAccess(land, harborAccessMask, intent.seeds, width, height);
-  const routePoints = rebuildRoutesOnLand(routePlan, land, width, height);
+  ensureHarborOceanAccess(land, terrainLevels, harborAccessMask, intent.seeds, width, height);
+  const routePoints = rebuildRoutesOnLand(routePlan, land, terrainLevels, width, height);
   const routeMask = new Uint8Array(count);
   for (const point of routePoints) routeMask[cellIndex(point.x, point.z, width)] = 1;
   const influences = calculateInfluences(width, height, intent.seeds, routePoints);
-
-  for (let z = 0; z < height; z += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const index = cellIndex(x, z, width);
-      if (!land[index]) continue;
-      const detail = valueNoise2D(x * 0.67, z * 0.67, intent.worldSeed ^ 0x75ca9d2b);
-      let elevation = 0.34 + clamp(landScore[index], 0, 4.8) * 0.21 + detail * 0.09;
-      for (const seed of intent.seeds) {
-        const profile = SEED_PROFILES[seed.kind];
-        const influence = smoothFalloff(Math.hypot(x - seed.x, z - seed.z), profile.radius);
-        elevation += profile.elevation * influence;
-        if (seed.kind === 'market' && influence > 0.25) elevation = elevation * (1 - influence * 0.72) + 0.62 * influence * 0.72;
-        if (seed.kind === 'harbor' && influence > 0.4) elevation = elevation * (1 - influence * 0.75) + 0.42 * influence * 0.75;
-      }
-      heights[index] = elevation;
-    }
-  }
-
-  for (let pass = 0; pass < 3; pass += 1) {
-    const previous = heights.slice();
-    for (let z = 1; z < height - 1; z += 1) {
-      for (let x = 1; x < width - 1; x += 1) {
-        const index = cellIndex(x, z, width);
-        if (!land[index]) continue;
-        let neighborTotal = 0;
-        let neighborCount = 0;
-        for (const direction of DIRECTIONS) {
-          const neighbor = cellIndex(x + direction.x, z + direction.z, width);
-          if (!land[neighbor]) continue;
-          neighborTotal += previous[neighbor];
-          neighborCount += 1;
-        }
-        if (neighborCount > 0) heights[index] = previous[index] * 0.74 + (neighborTotal / neighborCount) * 0.26;
-      }
-    }
-  }
-
-  for (const seed of intent.seeds) {
-    const index = cellIndex(seed.x, seed.z, width);
-    if (seed.kind === 'tower') heights[index] = Math.max(heights[index], 1.65);
-    if (seed.kind === 'market') heights[index] = 0.62;
-    if (seed.kind === 'harbor') heights[index] = 0.42;
-  }
 
   for (let index = 0; index < count; index += 1) {
     if (!land[index]) {
       terrain[index] = TerrainType.Water;
       continue;
     }
-    heights[index] = Math.max(0.28, Math.round(heights[index] / 0.14) * 0.14);
+    heights[index] = BASE_LAND_HEIGHT + terrainLevels[index] * TERRAIN_LEVEL_HEIGHT;
     const x = index % width;
     const z = Math.floor(index / width);
     let coastal = false;
@@ -617,12 +724,12 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
       const nz = z + direction.z;
       if (nx < 0 || nz < 0 || nx >= width || nz >= height || !land[cellIndex(nx, nz, width)]) coastal = true;
     }
-    if (influences.rock[index] > 0.7 || heights[index] > 1.5) terrain[index] = TerrainType.Rock;
-    else if (coastal && heights[index] < 0.76) terrain[index] = TerrainType.Beach;
+    if (influences.rock[index] > 0.7 || terrainLevels[index] > 1) terrain[index] = TerrainType.Rock;
+    else if (coastal && terrainLevels[index] === 0) terrain[index] = TerrainType.Beach;
     else terrain[index] = TerrainType.Grass;
   }
 
-  const layers = { land, heights, terrain, routeMask, harborAccessMask };
+  const layers = { land, terrainLevels, heights, terrain, routeMask, harborAccessMask };
   const changedMask = createChangedMask(intent, previousIntent, previousWorld, layers);
   const reusePrevious = canReusePrevious(intent, previousWorld, previousIntent);
   if (reusePrevious) freezeUnchangedLayers(changedMask, previousWorld, layers);
@@ -631,7 +738,7 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
     height,
     worldSeed: intent.worldSeed,
     land,
-    heights,
+    terrainLevels,
     terrain,
     routeMask,
     seeds: intent.seeds,
@@ -665,6 +772,7 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
     height,
     worldSeed: intent.worldSeed,
     land,
+    terrainLevels,
     heights,
     terrain,
     roles: settlement.roles,
@@ -682,6 +790,7 @@ export function worldHash(world: WorldSnapshot): number {
     hash = Math.imul(
       hash
         ^ world.land[index]
+        ^ (world.terrainLevels[index] << 2)
         ^ (world.roles[index] << 4)
         ^ (world.terrain[index] << 8)
         ^ (world.routeMask[index] << 12)

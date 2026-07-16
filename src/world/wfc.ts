@@ -28,7 +28,7 @@ export interface SolveSettlementInput {
   height: number;
   worldSeed: number;
   land: Uint8Array;
-  heights: Float32Array;
+  terrainLevels: Uint8Array;
   terrain: Uint8Array;
   routeMask: Uint8Array;
   seeds: SemanticSeed[];
@@ -105,20 +105,6 @@ function isCoastal(index: number, width: number, height: number, land: Uint8Arra
     if (nx < 0 || nz < 0 || nx >= width || nz >= height || land[nz * width + nx] === 0) return true;
   }
   return false;
-}
-
-function maxSlope(index: number, width: number, height: number, land: Uint8Array, heights: Float32Array): number {
-  const x = index % width;
-  const z = Math.floor(index / width);
-  let slope = 0;
-  for (const [dx, dz] of DIRECTIONS) {
-    const nx = x + dx;
-    const nz = z + dz;
-    if (nx < 0 || nz < 0 || nx >= width || nz >= height) continue;
-    const neighbor = nz * width + nx;
-    if (land[neighbor]) slope = Math.max(slope, Math.abs(heights[index] - heights[neighbor]));
-  }
-  return slope;
 }
 
 function calculateWeights(index: number, input: SolveSettlementInput, coastal: boolean): Float32Array {
@@ -201,19 +187,15 @@ export function solveSettlement(input: SolveSettlementInput): SolveSettlementOut
     const z = Math.floor(index / input.width);
     const coastal = isCoastal(index, input.width, input.height, input.land);
     let domain = ALL_SETTLEMENT_ROLES;
+    if (input.terrainLevels[index] > 0) {
+      domain = roleBit(CellRole.Open) | roleBit(CellRole.Trees) | roleBit(CellRole.Rock);
+    }
     if (!coastal) domain &= ~roleBit(CellRole.Dock);
     if (input.terrain[index] === TerrainType.Beach) {
       domain &= ~roleBit(CellRole.Trees);
       domain &= ~roleBit(CellRole.Garden);
     }
-    if (maxSlope(index, input.width, input.height, input.land, input.heights) > 0.62) {
-      domain &= ~roleBit(CellRole.Garden);
-      domain &= ~roleBit(CellRole.Plaza);
-      domain &= ~roleBit(CellRole.Home);
-      domain &= ~roleBit(CellRole.Shop);
-      domain &= ~roleBit(CellRole.Warehouse);
-    }
-    domain &= semanticMaskForCell(x, z, input.seeds);
+    if (input.terrainLevels[index] === 0) domain &= semanticMaskForCell(x, z, input.seeds);
     if (input.routeMask[index] && !seedCells.has(index)) domain = PATH_MASK;
     if (seedCells.has(index)) domain = OPEN_MASK;
     if (!isMutable(index) && input.fixedRoles) {

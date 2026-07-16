@@ -2,10 +2,12 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { hashUnit } from '../world/random';
 import {
+  BASE_LAND_HEIGHT,
   CELL_SIZE,
   CellRole,
   ROLE_LABELS,
   TerrainType,
+  TERRAIN_LEVEL_HEIGHT,
   cellIndex,
   type SeedKind,
   type SemanticSeed,
@@ -412,11 +414,30 @@ export class IslandRenderer {
           if (neighborHeight >= elevation - 0.015) continue;
           const a = corners[edge.a];
           const b = corners[edge.b];
-          const bottomA = { x: a.x, y: neighborHeight, z: a.z };
-          const bottomB = { x: b.x, y: neighborHeight, z: b.z };
-          const sideColor = sideBases[terrain].clone().offsetHSL(0, 0, (hashUnit(x, z, world.worldSeed ^ edge.a) - 0.5) * 0.06);
-          pushTriangle(a, bottomA, bottomB, sideColor);
-          pushTriangle(a, bottomB, b, sideColor);
+          const currentLevel = world.terrainLevels[index];
+          const neighborLevel = neighbor >= 0 && world.land[neighbor] ? world.terrainLevels[neighbor] : -1;
+          const breaks: number[] = [neighborHeight];
+          if (neighborLevel < 0 && BASE_LAND_HEIGHT > neighborHeight) breaks.push(BASE_LAND_HEIGHT);
+          for (let level = Math.max(1, neighborLevel + 1); level <= currentLevel; level += 1) {
+            breaks.push(BASE_LAND_HEIGHT + level * TERRAIN_LEVEL_HEIGHT);
+          }
+          if (breaks[breaks.length - 1] < elevation - 0.001) breaks.push(elevation);
+          for (let segment = 0; segment < breaks.length - 1; segment += 1) {
+            const bottom = breaks[segment];
+            const top = breaks[segment + 1];
+            const topA = { x: a.x, y: top, z: a.z };
+            const topB = { x: b.x, y: top, z: b.z };
+            const bottomA = { x: a.x, y: bottom, z: a.z };
+            const bottomB = { x: b.x, y: bottom, z: b.z };
+            const sideTerrain = currentLevel > Math.max(neighborLevel, 0) ? TerrainType.Rock : terrain;
+            const sideColor = sideBases[sideTerrain].clone().offsetHSL(
+              0,
+              0,
+              (hashUnit(x, z, world.worldSeed ^ edge.a ^ segment * 97) - 0.5) * 0.08,
+            );
+            pushTriangle(topA, bottomA, bottomB, sideColor);
+            pushTriangle(topA, bottomB, topB, sideColor);
+          }
         }
       }
     }
