@@ -75,4 +75,25 @@ describe('compileArchitecture', () => {
     const plan = compileArchitecture(world, intent);
     expect(plan.motifs.some((motif) => motif.type === 'courtyard' && motif.cell === center)).toBe(true);
   });
+
+  it('emits at most one flag for a connected market structure', () => {
+    const plan = architectureFor([
+      { id: 1, kind: 'market', x: 19, z: 20, rotation: 0, floors: 1, landmark: true },
+      { id: 2, kind: 'market', x: 20, z: 20, rotation: 0, floors: 1, landmark: true },
+      { id: 3, kind: 'market', x: 21, z: 20, rotation: 0, floors: 1, landmark: true },
+    ]);
+    expect(plan.motifs.filter((motif) => motif.type === 'flag')).toHaveLength(1);
+  });
+
+  it('does not treat generated infill as a landmark', () => {
+    const intent: WorldIntent = { worldSeed: 1298, seeds: [], suppressedInfill: [] };
+    const world = generateWorld(intent);
+    world.roles.fill(CellRole.Open);
+    const cell = cellIndex(20, 20, world.width);
+    world.roles[cell] = CellRole.Shop;
+    world.terrainLevels[cell] = 0;
+    const plan = compileArchitecture(world, intent);
+    expect(plan.stacks.find((stack) => stack.cell === cell)?.landmark).toBe(false);
+    expect(plan.motifs.filter((motif) => motif.type === 'flag')).toHaveLength(0);
+  });
 });

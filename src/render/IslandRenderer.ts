@@ -566,9 +566,9 @@ export class IslandRenderer {
         x: position.x,
         y: ground + bodyHeight / 2,
         z: position.z,
-        sx: CELL_SIZE * 1.01,
+        sx: CELL_SIZE,
         sy: bodyHeight,
-        sz: CELL_SIZE * 1.01,
+        sz: CELL_SIZE,
         color,
       };
       if (stack.kind === 'tower' && componentSize === 1) modules.towerBodies.push(body);
@@ -599,14 +599,17 @@ export class IslandRenderer {
           sz: roof.depth * CELL_SIZE * 0.8,
           color: roofColor,
         });
-      } else if (roof.kind === 'market' || (roof.width === roof.depth && roof.width > 1)) {
+      } else if (
+        (roof.kind === 'market' && roof.width === 1 && roof.depth === 1)
+        || (roof.kind !== 'market' && roof.width === roof.depth && roof.width > 1 && roof.width <= 2)
+      ) {
         modules.hipRoofs.push({
           x: centerX,
           y: top + roofHeight / 2,
           z: centerZ,
-          sx: roof.width * CELL_SIZE * 1.08,
+          sx: roof.width * CELL_SIZE * 0.98,
           sy: roofHeight,
-          sz: roof.depth * CELL_SIZE * 1.08,
+          sz: roof.depth * CELL_SIZE * 0.98,
           ry: Math.PI * 0.25,
           color: roofColor,
         });
@@ -615,9 +618,9 @@ export class IslandRenderer {
           x: centerX,
           y: top + roofHeight / 2,
           z: centerZ,
-          sx: roof.width * CELL_SIZE * 1.08,
+          sx: roof.width * CELL_SIZE * 0.98,
           sy: roofHeight,
-          sz: roof.depth * CELL_SIZE * 1.08,
+          sz: roof.depth * CELL_SIZE * 0.98,
           ry: roof.width > roof.depth ? Math.PI * 0.5 : 0,
           color: roofColor,
         });

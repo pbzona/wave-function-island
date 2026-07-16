@@ -96,7 +96,7 @@ function resolveStacks(world: WorldSnapshot, intent: WorldIntent): ResolvedStack
         rotation: seed?.rotation ?? Math.floor(hashUnit(x, z, world.worldSeed ^ 0x52b7) * 4),
         componentId: -1,
         frontDirection: -1,
-        landmark: seed?.landmark !== false,
+        landmark: Boolean(seed && seed.landmark !== false),
       });
     }
   }
@@ -270,9 +270,14 @@ function buildMotifs(
     balconyStacks.add(wall.stack);
   }
 
+  const flagCandidates = new Map<number, number[]>();
   for (let stackIndex = 0; stackIndex < stacks.length; stackIndex += 1) {
     const stack = stacks[stackIndex];
-    if (stack.landmark && (stack.kind === 'tower' || stack.kind === 'market')) motifs.push({ type: 'flag', stack: stackIndex });
+    if (stack.landmark && (stack.kind === 'tower' || stack.kind === 'market')) {
+      const candidates = flagCandidates.get(stack.componentId) ?? [];
+      candidates.push(stackIndex);
+      flagCandidates.set(stack.componentId, candidates);
+    }
     if (stack.floors < 2) continue;
     for (const directionIndex of [0, 1]) {
       const direction = DIRECTIONS[directionIndex];
@@ -286,6 +291,14 @@ function buildMotifs(
       if (role !== CellRole.Path && role !== CellRole.Plaza) continue;
       motifs.push({ type: 'bridge', from: stackIndex, to: farIndex, cell: middleCell, direction: directionIndex });
     }
+  }
+
+  for (const candidates of flagCandidates.values()) {
+    candidates.sort((a, b) => {
+      const towerPriority = Number(stacks[b].kind === 'tower') - Number(stacks[a].kind === 'tower');
+      return towerPriority || stacks[b].floors - stacks[a].floors || stacks[a].cell - stacks[b].cell;
+    });
+    motifs.push({ type: 'flag', stack: candidates[0] });
   }
 
   for (let z = 1; z < world.height - 1; z += 1) {
