@@ -126,6 +126,7 @@ export class IslandRenderer {
   private readonly windowMaterial = new THREE.MeshStandardMaterial({ color: 0x315a62, roughness: 0.35, metalness: 0.05 });
   private readonly pathMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 });
   private readonly woodMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 });
+  private readonly smokeMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.28, depthWrite: false });
   private readonly shadowMaterial = new THREE.MeshBasicMaterial({ color: 0x244e48, transparent: true, opacity: 0.16, depthWrite: false });
   private readonly inspectMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.72, depthWrite: false });
   private readonly pickMaterial = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, colorWrite: false });
@@ -141,6 +142,10 @@ export class IslandRenderer {
   private world?: WorldSnapshot;
   private intent?: WorldIntent;
   private visualPlan?: VisualPlan;
+  private clothMesh?: THREE.InstancedMesh;
+  private smokeMesh?: THREE.InstancedMesh;
+  private clothItems: InstanceSpec[] = [];
+  private smokeItems: InstanceSpec[] = [];
   private buildingPickCells: Array<{ x: number; z: number }> = [];
   private inspectCells: number[] = [];
   private inspectProgress = 0;
@@ -455,6 +460,12 @@ export class IslandRenderer {
     this.createInstances(this.leafGeometry, this.moduleMaterial, modules.leaves);
     this.createInstances(this.rockGeometry, this.moduleMaterial, modules.rocks);
     this.createInstances(this.boxGeometry, this.moduleMaterial, modules.flags);
+    this.clothItems = modules.cloth;
+    this.smokeItems = modules.smoke;
+    this.clothMesh = this.createInstances(this.boxGeometry, this.moduleMaterial, modules.cloth);
+    this.smokeMesh = this.createInstances(this.leafGeometry, this.smokeMaterial, modules.smoke);
+    this.clothMesh?.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.smokeMesh?.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   }
 
   private buildPicking(world: WorldSnapshot, intent: WorldIntent): void {
@@ -635,9 +646,62 @@ export class IslandRenderer {
     this.ghostModel.rotation.y = rotation * Math.PI * 0.5;
   }
 
+  private updateAmbientMotion(time: number): void {
+    if (this.clothMesh) {
+      for (let index = 0; index < this.clothItems.length; index += 1) {
+        const item = this.clothItems[index];
+        const phase = (item.motionPhase ?? 0) * Math.PI * 2;
+        const flutter = Math.sin(time * 0.0024 + phase);
+        let x = item.x;
+        let y = item.y;
+        let z = item.z;
+        let sx = item.sx;
+        let sy = item.sy;
+        let sz = item.sz;
+        if (item.motionKind === 'hanging') {
+          sy = item.sy * (1 + flutter * 0.025);
+          y += (item.sy - sy) * 0.5;
+          sz = item.sz * (1 + Math.abs(flutter) * 0.22);
+        } else if (item.motionKind === 'pennant') {
+          sx = item.sx * (1 + flutter * 0.035);
+          const anchorShift = (sx - item.sx) * 0.5;
+          x += Math.cos(item.ry ?? 0) * anchorShift;
+          z -= Math.sin(item.ry ?? 0) * anchorShift;
+          sz = item.sz * (1 + flutter * 0.28);
+        }
+        this.dummy.position.set(x, y, z);
+        this.dummy.rotation.set(item.rx ?? 0, item.ry ?? 0, item.rz ?? 0);
+        this.dummy.scale.set(sx, sy, sz);
+        this.dummy.updateMatrix();
+        this.clothMesh.setMatrixAt(index, this.dummy.matrix);
+      }
+      this.clothMesh.instanceMatrix.needsUpdate = true;
+    }
+    if (this.smokeMesh) {
+      for (let index = 0; index < this.smokeItems.length; index += 1) {
+        const item = this.smokeItems[index];
+        const phase = item.motionPhase ?? 0;
+        const progress = (time * 0.00016 + phase) % 1;
+        const life = Math.sin(progress * Math.PI);
+        const scale = (0.5 + progress * 0.65) * life;
+        this.dummy.position.set(
+          item.x + Math.sin(time * 0.0011 + phase * Math.PI * 2) * 0.055,
+          item.y + progress * 0.62,
+          item.z + Math.cos(time * 0.0009 + phase * Math.PI * 2) * 0.035,
+        );
+        this.dummy.rotation.set(0, progress * 0.8, 0);
+        this.dummy.scale.set(item.sx * scale, item.sy * scale, item.sz * scale);
+        this.dummy.updateMatrix();
+        this.smokeMesh.setMatrixAt(index, this.dummy.matrix);
+      }
+      this.smokeMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
   private readonly renderFrame = (time: number): void => {
     this.waterMaterial.uniforms.uTime.value = time * 0.001;
     this.controls.update();
+    this.updateAmbientMotion(time);
     if (this.revealStartedAt > 0) {
       const reveal = clamp((time - this.revealStartedAt) / 360, 0, 1);
       const eased = 1 - (1 - reveal) ** 3;

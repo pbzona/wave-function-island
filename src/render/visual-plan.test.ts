@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { generateWorld } from '../world/generator';
-import type { WorldIntent } from '../world/types';
+import { CELL_SIZE, CellRole, cellIndex, type SemanticSeed, type WorldIntent } from '../world/types';
 import { compileVisualPlan, visualPlanHash } from './visual-plan';
 
 const intent: WorldIntent = {
@@ -83,5 +83,89 @@ describe('compileVisualPlan', () => {
     const itemCount = plan.paths.length + plan.picks.length
       + Object.values(plan.modules).reduce((total, bucket) => total + bucket.length, 0);
     expect(itemCount).toBeLessThan(4000);
+  });
+
+  it('adds contextual storybook details across landmark types', () => {
+    const tags = new Set<string>();
+    let checkedDormerClearance = false;
+    for (let sample = 0; sample < 16; sample += 1) {
+      const detailIntent: WorldIntent = {
+        worldSeed: 71000 + sample,
+        seeds: [
+          { id: 1, kind: 'home', x: 23, z: 20, rotation: 3, floors: 2, landmark: true },
+          { id: 2, kind: 'harbor', x: 20, z: 26, rotation: 0, floors: 1, landmark: true },
+          { id: 3, kind: 'tower', x: 16, z: 18, rotation: 2, floors: 2, landmark: true },
+        ],
+      };
+      const world = generateWorld(detailIntent);
+      const plan = compileVisualPlan(world, detailIntent);
+      for (const item of Object.values(plan.modules).flat()) if (item.tag) tags.add(item.tag);
+      expect(plan.modules.cloth.every((item) => item.motionPhase !== undefined)).toBe(true);
+      expect(plan.modules.smoke.every((item) => item.motionKind === 'smoke' && item.motionPhase !== undefined)).toBe(true);
+      expect(plan.picks.some((pick) => pick.tag === 'harbor-feature-pick')).toBe(true);
+      const towerBody = plan.modules.towerBodies.find((item) => item.tag === 'building-body');
+      const towerGallery = plan.modules.awnings.find((item) => item.tag === 'tower-gallery');
+      const towerGalleryPick = plan.picks.find((pick) => pick.tag === 'tower-gallery-pick');
+      if (towerBody && towerGallery && towerGalleryPick) {
+        expect(towerGallery.sx).toBeGreaterThan(towerBody.sx);
+        expect(towerGalleryPick.sx).toBeGreaterThanOrEqual(towerGallery.sx);
+      }
+      expect(plan.picks.filter((pick) => pick.tag === 'home-stoop-pick')).toHaveLength(
+        plan.modules.awnings.filter((item) => item.tag === 'home-stoop').length,
+      );
+      expect(plan.picks.filter((pick) => pick.tag === 'harbor-loading-pick')).toHaveLength(
+        plan.modules.wood.filter((item) => item.tag === 'harbor-loading-platform').length,
+      );
+      const dormer = plan.modules.bodies.find((item) => item.tag === 'home-dormer');
+      const chimney = plan.modules.bodies.find((item) => item.tag === 'home-chimney' && item.ownerCell === dormer?.ownerCell);
+      if (dormer && chimney && dormer.ownerCell !== undefined) {
+        const homeX = (dormer.ownerCell % world.width - 20) * CELL_SIZE;
+        const homeZ = (Math.floor(dormer.ownerCell / world.width) - 20) * CELL_SIZE;
+        const dot = (dormer.x - homeX) * (chimney.x - homeX) + (dormer.z - homeZ) * (chimney.z - homeZ);
+        expect(dot).toBeLessThan(0);
+        checkedDormerClearance = true;
+      }
+    }
+    for (const tag of [
+      'home-stoop',
+      'home-shutter',
+      'flower-box',
+      'home-dormer',
+      'laundry-cloth',
+      'chimney-smoke',
+      'harbor-loading-platform',
+      'harbor-hoist-mast',
+      'tower-gallery',
+      'tower-pennant',
+    ]) expect(tags.has(tag), tag).toBe(true);
+    expect(checkedDormerClearance).toBe(true);
+  });
+
+  it('furnishes courtyards without stacking ambient greenery', () => {
+    const seeds: SemanticSeed[] = [
+      { id: 1, kind: 'home', x: 19, z: 20, rotation: 1, floors: 1 },
+      { id: 2, kind: 'home', x: 21, z: 20, rotation: 3, floors: 1 },
+      { id: 3, kind: 'market', x: 20, z: 19, rotation: 0, floors: 1 },
+    ];
+    const courtyardIntent: WorldIntent = { worldSeed: 8821, seeds, suppressedInfill: [] };
+    const world = generateWorld(courtyardIntent);
+    world.roles.fill(CellRole.Open);
+    const center = cellIndex(20, 20, world.width);
+    world.land[center] = 1;
+    world.terrainLevels[center] = 0;
+    world.roles[center] = CellRole.Garden;
+    const plan = compileVisualPlan(world, courtyardIntent);
+    expect(plan.modules.wood.some((item) => item.tag === 'courtyard-table')).toBe(true);
+    expect(plan.modules.wood.some((item) => item.tag === 'courtyard-bench')).toBe(true);
+    expect(plan.modules.leaves.filter((item) => item.tag === 'courtyard-plant')).toHaveLength(2);
+    expect(plan.modules.leaves.filter((item) => !item.tag)).toHaveLength(0);
+    const table = plan.modules.wood.find((item) => item.tag === 'courtyard-table');
+    const bench = plan.modules.wood.find((item) => item.tag === 'courtyard-bench');
+    const plants = plan.modules.leaves.filter((item) => item.tag === 'courtyard-plant');
+    expect(table).toBeDefined();
+    expect(bench).toBeDefined();
+    if (!table || !bench) return;
+    expect(plants.every((plant) => Math.hypot(plant.x - table.x, plant.z - table.z) > 0.55)).toBe(true);
+    expect(plants.every((plant) => Math.hypot(plant.x - bench.x, plant.z - bench.z) > 0.4)).toBe(true);
   });
 });

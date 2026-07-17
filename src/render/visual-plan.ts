@@ -55,6 +55,9 @@ export interface InstanceSpec {
   rz?: number;
   color?: number;
   tag?: string;
+  motionKind?: 'hanging' | 'pennant' | 'smoke';
+  motionPhase?: number;
+  ownerCell?: number;
 }
 
 export interface ModuleBuckets {
@@ -71,6 +74,8 @@ export interface ModuleBuckets {
   rocks: InstanceSpec[];
   shadows: InstanceSpec[];
   flags: InstanceSpec[];
+  cloth: InstanceSpec[];
+  smoke: InstanceSpec[];
 }
 
 export interface VisualPlan {
@@ -86,7 +91,7 @@ export interface PickSpec extends InstanceSpec {
 }
 
 export interface VisualFeature {
-  type: 'market-hall' | 'market-arcade' | 'market-sign' | 'market-lantern' | 'market-stall' | 'market-produce';
+  type: 'market-hall' | 'market-arcade' | 'market-sign' | 'market-lantern' | 'market-stall' | 'market-produce' | 'harbor-pier';
   cell: number;
   ownerSeedId: number;
 }
@@ -106,6 +111,8 @@ function createBuckets(): ModuleBuckets {
     rocks: [],
     shadows: [],
     flags: [],
+    cloth: [],
+    smoke: [],
   };
 }
 
@@ -234,11 +241,36 @@ function addMarketSquareProps(
   features.push({ type: 'market-produce', cell: directive.cell, ownerSeedId: directive.ownerSeedId });
 }
 
+function frontagePick(
+  faceX: number,
+  faceZ: number,
+  ground: number,
+  directionIndex: number,
+  width: number,
+  depth: number,
+  height: number,
+  targetCell: number,
+  tag: string,
+): PickSpec {
+  const direction = DIRECTIONS[directionIndex];
+  return {
+    x: faceX + direction.x * depth * 0.5,
+    y: ground + height * 0.5,
+    z: faceZ + direction.z * depth * 0.5,
+    sx: direction.x !== 0 ? depth : width,
+    sy: height,
+    sz: direction.x !== 0 ? width : depth,
+    targetCell,
+    tag,
+  };
+}
+
 function compilePicks(
   world: WorldSnapshot,
   intent: WorldIntent,
   architecture: ArchitecturePlan,
   features: readonly VisualFeature[],
+  contextualPicks: readonly PickSpec[],
 ): PickSpec[] {
   const picks: PickSpec[] = [];
   for (const stack of architecture.stacks) {
@@ -247,25 +279,40 @@ function compilePicks(
     const bodyHeight = stack.floors * BUILDING_FLOOR_HEIGHT + (marketHall ? 0.16 : 0);
     const roofHeight = stack.kind === 'tower' ? 0.72 : marketHall ? 0.58 + 0.44 : stack.kind === 'market' ? 0.46 : 0.4;
     const height = bodyHeight + roofHeight;
-    const front = DIRECTIONS[stack.frontDirection] ?? DIRECTIONS[0];
-    const frontageDepth = marketHall ? 0.36 : 0;
     picks.push({
-      x: position.x + front.x * frontageDepth * 0.5,
+      x: position.x,
       y: world.heights[stack.cell] + height * 0.5,
-      z: position.z + front.z * frontageDepth * 0.5,
-      sx: CELL_SIZE * 0.96 + Math.abs(front.x) * frontageDepth,
+      z: position.z,
+      sx: CELL_SIZE * 0.96,
       sy: height,
-      sz: CELL_SIZE * 0.96 + Math.abs(front.z) * frontageDepth,
+      sz: CELL_SIZE * 0.96,
       targetCell: stack.cell,
       tag: marketHall ? 'market-hall-pick' : 'building-pick',
     });
   }
+  picks.push(...contextualPicks);
 
   const seedById = new Map(intent.seeds.map((seed) => [seed.id, seed]));
   for (const feature of features) {
-    if (feature.type !== 'market-stall' && feature.type !== 'market-produce') continue;
     const owner = seedById.get(feature.ownerSeedId);
     if (!owner) continue;
+    if (feature.type === 'harbor-pier') {
+      const ownerPosition = cellPosition(owner.x, owner.z, world);
+      const direction = DIRECTIONS[owner.rotation % DIRECTIONS.length];
+      const horizontal = direction.x !== 0;
+      picks.push({
+        x: ownerPosition.x + direction.x * CELL_SIZE * 1.25,
+        y: 0.55,
+        z: ownerPosition.z + direction.z * CELL_SIZE * 1.25,
+        sx: horizontal ? CELL_SIZE * 2.45 : CELL_SIZE * 0.9,
+        sy: 1.1,
+        sz: horizontal ? CELL_SIZE * 0.9 : CELL_SIZE * 2.45,
+        targetCell: feature.cell,
+        tag: 'harbor-feature-pick',
+      });
+      continue;
+    }
+    if (feature.type !== 'market-stall' && feature.type !== 'market-produce') continue;
     const x = feature.cell % world.width;
     const z = Math.floor(feature.cell / world.width);
     const position = cellPosition(x, z, world);
@@ -354,7 +401,14 @@ function compilePaths(
   return items;
 }
 
-function addHarborPier(modules: ModuleBuckets, landmark: SemanticSeed, x: number, z: number): void {
+function addHarborPier(
+  modules: ModuleBuckets,
+  features: VisualFeature[],
+  landmark: SemanticSeed,
+  x: number,
+  z: number,
+  world: WorldSnapshot,
+): void {
   const angle = landmark.rotation * Math.PI * 0.5;
   const direction = DIRECTIONS[landmark.rotation % 4];
   for (let segment = 0; segment < 3; segment += 1) {
@@ -367,6 +421,14 @@ function addHarborPier(modules: ModuleBuckets, landmark: SemanticSeed, x: number
       modules.trunks.push({ x: centerX + offset.x, y: 0.03, z: centerZ + offset.z, sx: 0.09, sy: 0.62, sz: 0.09, color: 0x76533c });
     }
   }
+  const hoistSide = rotateOffset(CELL_SIZE * 0.27, CELL_SIZE * 1.18, landmark.rotation);
+  const mastX = x + hoistSide.x;
+  const mastZ = z + hoistSide.z;
+  modules.trunks.push({ x: mastX, y: 0.58, z: mastZ, sx: 0.08, sy: 0.92, sz: 0.08, color: 0x76513c, tag: 'harbor-hoist-mast' });
+  modules.wood.push({ x: mastX + direction.x * 0.16, y: 1.02, z: mastZ + direction.z * 0.16, sx: 0.06, sy: 0.07, sz: 0.44, ry: angle, color: 0x76513c, tag: 'harbor-hoist-beam' });
+  modules.trunks.push({ x: mastX + direction.x * 0.34, y: 0.78, z: mastZ + direction.z * 0.34, sx: 0.025, sy: 0.45, sz: 0.025, color: 0x5f493d, tag: 'harbor-hoist-rope' });
+  modules.wood.push({ x: mastX + direction.x * 0.34, y: 0.5, z: mastZ + direction.z * 0.34, sx: 0.24, sy: 0.2, sz: 0.24, color: 0x9f704a, tag: 'harbor-hoist-crate' });
+  features.push({ type: 'harbor-pier', cell: cellIndex(landmark.x, landmark.z, world.width), ownerSeedId: landmark.id });
 }
 
 function addGreenery(
@@ -456,6 +518,7 @@ function addCellDock(
 export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): VisualPlan {
   const modules = createBuckets();
   const features: VisualFeature[] = [];
+  const contextualPicks: PickSpec[] = [];
   const neighborhoods = planNeighborhoods({
     width: world.width,
     height: world.height,
@@ -526,6 +589,42 @@ export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): Vi
         tag: 'market-hall-plinth',
       });
       features.push({ type: 'market-hall', cell: stack.cell, ownerSeedId: stack.districtSeedId });
+    } else if (stack.kind === 'tower' && stack.landmark && componentSize === 1) {
+      const galleryY = ground + bodyHeight * 0.72;
+      modules.awnings.push({
+        x: position.x,
+        y: galleryY,
+        z: position.z,
+        sx: CELL_SIZE * 1.18,
+        sy: 0.12,
+        sz: CELL_SIZE * 1.18,
+        color: 0xb8aa91,
+        tag: 'tower-gallery',
+      });
+      for (let directionIndex = 0; directionIndex < DIRECTIONS.length; directionIndex += 1) {
+        const direction = DIRECTIONS[directionIndex];
+        modules.wood.push({
+          x: position.x + direction.x * CELL_SIZE * 0.58,
+          y: galleryY + 0.14,
+          z: position.z + direction.z * CELL_SIZE * 0.58,
+          sx: CELL_SIZE * 0.88,
+          sy: 0.2,
+          sz: 0.035,
+          ry: directionIndex * Math.PI * 0.5,
+          color: 0x70503f,
+          tag: 'tower-gallery-rail',
+        });
+      }
+      contextualPicks.push({
+        x: position.x,
+        y: galleryY + 0.08,
+        z: position.z,
+        sx: CELL_SIZE * 1.18,
+        sy: 0.36,
+        sz: CELL_SIZE * 1.18,
+        targetCell: stack.cell,
+        tag: 'tower-gallery-pick',
+      });
     }
   }
 
@@ -593,11 +692,56 @@ export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): Vi
       }
       features.push({ type: 'market-lantern', cell: marketHall.cell, ownerSeedId: marketHall.districtSeedId });
     }
-    if (roof.kind === 'home' && roof.cells.length === 1) {
-      modules.bodies.push({ x: centerX + CELL_SIZE * 0.24, y: top + roofHeight * 0.75, z: centerZ, sx: 0.13, sy: 0.5, sz: 0.15, color: 0x8a5d49 });
+    const singleStack = roof.cells.length === 1 ? stackByCell.get(roof.cells[0]) : undefined;
+    if (roof.kind === 'home' && singleStack) {
+      const footprint = orientGableFootprint(roofWorldWidth, roofWorldDepth);
+      const eaveDirections = footprint.quarterTurns === 0 ? [1, 3] : [0, 2];
+      const dormerEnabled = singleStack.floors >= 2
+        && hashUnit(singleStack.cell, singleStack.floors, world.worldSeed ^ 0xd431) > 0.42;
+      const dormerDirectionIndex = eaveDirections.includes(singleStack.frontDirection)
+        ? singleStack.frontDirection
+        : eaveDirections[hashCoordinates(singleStack.cell, singleStack.floors, world.worldSeed ^ 0x871d) % 2];
+      const chimneyDirectionIndex = dormerEnabled
+        ? eaveDirections.find((direction) => direction !== dormerDirectionIndex) ?? eaveDirections[0]
+        : eaveDirections[hashCoordinates(singleStack.cell, 0, world.worldSeed ^ 0x4c11) % 2];
+      const chimneyDirection = DIRECTIONS[chimneyDirectionIndex];
+      const ridgeDirection = DIRECTIONS[footprint.quarterTurns === 0 ? 0 : 1];
+      const ridgeOffset = (hashUnit(singleStack.cell, 0, world.worldSeed ^ 0x9217) - 0.5) * CELL_SIZE * 0.18;
+      const chimneyX = centerX + chimneyDirection.x * CELL_SIZE * 0.23 + ridgeDirection.x * ridgeOffset;
+      const chimneyZ = centerZ + chimneyDirection.z * CELL_SIZE * 0.23 + ridgeDirection.z * ridgeOffset;
+      const chimneyTop = top + roofHeight * 0.75 + 0.25;
+      modules.bodies.push({ x: chimneyX, y: top + roofHeight * 0.75, z: chimneyZ, sx: 0.13, sy: 0.5, sz: 0.15, color: 0x8a5d49, tag: 'home-chimney', ownerCell: singleStack.cell });
+      if (hashUnit(singleStack.cell, singleStack.floors, world.worldSeed ^ 0x713d) > 0.38) {
+        const smokePhase = hashUnit(singleStack.cell, singleStack.floors, world.worldSeed ^ 0x3d17);
+        for (let puff = 0; puff < 2; puff += 1) {
+          modules.smoke.push({
+            x: chimneyX,
+            y: chimneyTop,
+            z: chimneyZ,
+            sx: 0.16 + puff * 0.05,
+            sy: 0.13 + puff * 0.04,
+            sz: 0.16 + puff * 0.05,
+            color: puff === 0 ? 0xc8c1ad : 0xd8d1bd,
+            tag: 'chimney-smoke',
+            motionKind: 'smoke',
+            motionPhase: (smokePhase + puff * 0.5) % 1,
+            ownerCell: singleStack.cell,
+          });
+        }
+      }
+      if (dormerEnabled) {
+        const direction = DIRECTIONS[dormerDirectionIndex];
+        const angle = dormerDirectionIndex * Math.PI * 0.5;
+        const dormerX = centerX + direction.x * CELL_SIZE * 0.22;
+        const dormerZ = centerZ + direction.z * CELL_SIZE * 0.22;
+        modules.bodies.push({ x: dormerX, y: top + 0.11, z: dormerZ, sx: 0.32, sy: 0.22, sz: 0.3, ry: angle, color: stackColors.get(singleStack.cell) ?? WALL_COLORS[0], tag: 'home-dormer', ownerCell: singleStack.cell });
+        modules.gableRoofs.push({ x: dormerX, y: top + 0.29, z: dormerZ, sx: 0.34, sy: 0.24, sz: 0.38, ry: angle, color: roofColor, tag: 'home-dormer-roof', ownerCell: singleStack.cell });
+        modules.windows.push({ x: dormerX + direction.x * 0.16, y: top + 0.14, z: dormerZ + direction.z * 0.16, sx: 0.1, sy: 0.1, sz: 0.025, ry: angle, tag: 'home-dormer-window', ownerCell: singleStack.cell });
+      }
     }
   }
 
+  const laundryStacks = new Set<number>();
   for (const wall of architecture.walls) {
     const stack = architecture.stacks[wall.stack];
     const direction = DIRECTIONS[wall.direction];
@@ -625,6 +769,17 @@ export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): Vi
           marketHall ? 0.32 : 0.26,
           marketHall ? 'market-hall-cloth' : 'shop-cloth',
         );
+        contextualPicks.push(frontagePick(
+          faceX,
+          faceZ,
+          ground,
+          wall.direction,
+          canopyWidth,
+          marketHall ? 0.4 : 0.34,
+          marketHall ? 0.94 : 0.68,
+          stack.cell,
+          marketHall ? 'market-hall-frontage-pick' : 'shop-frontage-pick',
+        ));
         if (marketHall) {
           const arcadeX = faceX + direction.x * 0.08;
           const arcadeZ = faceZ + direction.z * 0.08;
@@ -659,6 +814,70 @@ export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): Vi
           features.push({ type: 'market-arcade', cell: stack.cell, ownerSeedId: stack.districtSeedId });
           features.push({ type: 'market-sign', cell: stack.cell, ownerSeedId: stack.districtSeedId });
         }
+      } else if (stack.kind === 'home') {
+        const supportX = stack.x + direction.x;
+        const supportZ = stack.z + direction.z;
+        if (
+          supportX >= 0
+          && supportZ >= 0
+          && supportX < world.width
+          && supportZ < world.height
+          && world.land[cellIndex(supportX, supportZ, world.width)]
+        ) {
+          modules.awnings.push({
+            x: faceX + direction.x * 0.14,
+            y: ground + 0.045,
+            z: faceZ + direction.z * 0.14,
+            sx: 0.38,
+            sy: 0.09,
+            sz: 0.27,
+            ry: angle,
+            color: 0xc5ad82,
+            tag: 'home-stoop',
+          });
+          contextualPicks.push(frontagePick(
+            faceX,
+            faceZ,
+            ground,
+            wall.direction,
+            0.4,
+            0.3,
+            0.16,
+            stack.cell,
+            'home-stoop-pick',
+          ));
+        }
+      } else if (stack.kind === 'harbor') {
+        const platformX = faceX + direction.x * 0.17;
+        const platformZ = faceZ + direction.z * 0.17;
+        modules.wood.push({ x: platformX, y: ground + 0.08, z: platformZ, sx: CELL_SIZE * 0.78, sy: 0.14, sz: 0.36, ry: angle, color: 0x986b49, tag: 'harbor-loading-platform' });
+        modules.awnings.push({ x: platformX, y: ground + 0.64, z: platformZ, sx: CELL_SIZE * 0.82, sy: 0.08, sz: 0.38, ry: angle, color: 0x5d8780, tag: 'harbor-loading-canopy' });
+        for (const side of [-1, 1]) {
+          modules.trunks.push({
+            x: platformX + tangent.x * side * CELL_SIZE * 0.35 + direction.x * 0.13,
+            y: ground + 0.32,
+            z: platformZ + tangent.z * side * CELL_SIZE * 0.35 + direction.z * 0.13,
+            sx: 0.055,
+            sy: 0.64,
+            sz: 0.055,
+            color: 0x76513c,
+            tag: 'harbor-canopy-post',
+          });
+        }
+        const propSide = hashUnit(stack.cell, stack.districtSeedId, world.worldSeed ^ 0x51a7) < 0.5 ? -1 : 1;
+        modules.wood.push({ x: platformX + tangent.x * propSide * 0.32, y: ground + 0.2, z: platformZ + tangent.z * propSide * 0.32, sx: 0.25, sy: 0.24, sz: 0.24, color: 0x9f704a, tag: 'harbor-crate' });
+        modules.trunks.push({ x: platformX - tangent.x * propSide * 0.32, y: ground + 0.18, z: platformZ - tangent.z * propSide * 0.32, sx: 0.2, sy: 0.3, sz: 0.2, color: 0x83563d, tag: 'harbor-barrel' });
+        contextualPicks.push(frontagePick(
+          faceX,
+          faceZ,
+          ground,
+          wall.direction,
+          CELL_SIZE * 0.86,
+          0.42,
+          0.72,
+          stack.cell,
+          'harbor-loading-pick',
+        ));
       }
     }
     const windowCount = stack.kind === 'tower' ? 1 : 2;
@@ -674,9 +893,67 @@ export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): Vi
         sz: 0.045,
         ry: angle,
       });
+      if (stack.kind === 'home' && hashUnit(stack.cell, wall.floor * 17 + wall.direction * 3 + window, world.worldSeed ^ 0x7c31) > 0.36) {
+        const shutterColor = hashUnit(stack.cell, window, world.worldSeed ^ 0xb271) < 0.5 ? 0x537d72 : 0xa15e4d;
+        for (const side of [-1, 1]) {
+          modules.wood.push({
+            x: faceX + tangent.x * (offset + side * 0.13),
+            y: floorY + 0.46,
+            z: faceZ + tangent.z * (offset + side * 0.13),
+            sx: 0.055,
+            sy: 0.22,
+            sz: 0.035,
+            ry: angle,
+            color: shutterColor,
+            tag: 'home-shutter',
+          });
+        }
+      }
+      if (
+        stack.kind === 'home'
+        && wall.floor === 0
+        && window === 0
+        && hashUnit(stack.cell, wall.direction, world.worldSeed ^ 0x4f19) > 0.5
+      ) {
+        const boxX = faceX + tangent.x * offset + direction.x * 0.035;
+        const boxZ = faceZ + tangent.z * offset + direction.z * 0.035;
+        modules.wood.push({ x: boxX, y: floorY + 0.34, z: boxZ, sx: 0.24, sy: 0.07, sz: 0.09, ry: angle, color: 0x8b5b3e, tag: 'flower-box' });
+        modules.leaves.push({ x: boxX, y: floorY + 0.42, z: boxZ, sx: 0.24, sy: 0.12, sz: 0.1, color: 0x6f9d58, tag: 'flower-box-leaves' });
+      }
+    }
+    if (
+      stack.kind === 'home'
+      && stack.floors >= 2
+      && wall.floor === stack.floors - 1
+      && !isEntrance
+      && !laundryStacks.has(wall.stack)
+      && hashUnit(stack.cell, wall.direction, world.worldSeed ^ 0xe417) > 0.5
+    ) {
+      const lineX = faceX + direction.x * 0.07;
+      const lineZ = faceZ + direction.z * 0.07;
+      const lineY = floorY + 0.56;
+      modules.wood.push({ x: lineX, y: lineY, z: lineZ, sx: 0.58, sy: 0.025, sz: 0.025, ry: angle, color: 0x6e5547, tag: 'laundry-line' });
+      for (let cloth = 0; cloth < 3; cloth += 1) {
+        const clothOffset = (cloth - 1) * 0.17;
+        modules.cloth.push({
+          x: lineX + tangent.x * clothOffset,
+          y: lineY - 0.12 - Math.abs(clothOffset) * 0.05,
+          z: lineZ + tangent.z * clothOffset,
+          sx: 0.13,
+          sy: 0.22,
+          sz: 0.025,
+          ry: angle,
+          color: [0xe7b36f, 0xf2dfb5, 0x71999a][cloth],
+          tag: 'laundry-cloth',
+          motionKind: 'hanging',
+          motionPhase: hashUnit(stack.cell, cloth, world.worldSeed ^ 0x27b1),
+        });
+      }
+      laundryStacks.add(wall.stack);
     }
   }
 
+  const decoratedCells = new Set<number>();
   for (const motif of architecture.motifs) {
     if (motif.type === 'balcony') {
       const stack = architecture.stacks[motif.stack];
@@ -708,14 +985,54 @@ export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): Vi
         ry: bridgeRoof.quarterTurns * Math.PI * 0.5,
         color: ROOF_COLORS[hashCoordinates(motif.cell, world.worldSeed, 0x88a1) % ROOF_COLORS.length],
       });
+    } else if (motif.type === 'arch') {
+      const x = motif.cell % world.width;
+      const z = Math.floor(motif.cell / world.width);
+      const position = cellPosition(x, z, world);
+      const horizontal = DIRECTIONS[motif.direction].x !== 0;
+      const archRoof = orientGableFootprint(horizontal ? 0.96 : 0.42, horizontal ? 0.42 : 0.96);
+      const y = world.heights[motif.cell] + 0.82;
+      const color = componentColors.get(architecture.stacks[motif.from].componentId) ?? WALL_COLORS[0];
+      modules.bodies.push({
+        x: position.x,
+        y,
+        z: position.z,
+        sx: horizontal ? CELL_SIZE * 1.1 : CELL_SIZE * 0.42,
+        sy: 0.22,
+        sz: horizontal ? CELL_SIZE * 0.42 : CELL_SIZE * 1.1,
+        color,
+        tag: 'lane-arch',
+      });
+      modules.gableRoofs.push({
+        x: position.x,
+        y: y + 0.2,
+        z: position.z,
+        sx: archRoof.localWidth * CELL_SIZE,
+        sy: 0.2,
+        sz: archRoof.localDepth * CELL_SIZE,
+        ry: archRoof.quarterTurns * Math.PI * 0.5,
+        color: ROOF_COLORS[hashCoordinates(motif.cell, world.worldSeed, 0x1a81) % ROOF_COLORS.length],
+        tag: 'lane-arch-roof',
+      });
     } else if (motif.type === 'courtyard') {
       const x = motif.cell % world.width;
       const z = Math.floor(motif.cell / world.width);
       const position = cellPosition(x, z, world);
       const ground = world.heights[motif.cell];
-      for (const offset of [-0.22, 0.22]) {
-        modules.leaves.push({ x: position.x + offset * CELL_SIZE, y: ground + 0.18, z: position.z - offset * CELL_SIZE * 0.6, sx: 0.34, sy: 0.32, sz: 0.34, color: offset < 0 ? 0x699f63 : 0x86aa60 });
+      decoratedCells.add(motif.cell);
+      const rotation = Math.floor(hashUnit(x, z, world.worldSeed ^ 0x52a1) * 4);
+      const plantOffsets = [
+        rotateOffset(-CELL_SIZE * 0.34, -CELL_SIZE * 0.34, rotation),
+        rotateOffset(CELL_SIZE * 0.34, CELL_SIZE * 0.34, rotation),
+      ];
+      for (let plant = 0; plant < plantOffsets.length; plant += 1) {
+        const offset = plantOffsets[plant];
+        modules.leaves.push({ x: position.x + offset.x, y: ground + 0.18, z: position.z + offset.z, sx: 0.34, sy: 0.32, sz: 0.34, color: plant === 0 ? 0x699f63 : 0x86aa60, tag: 'courtyard-plant' });
       }
+      modules.wood.push({ x: position.x, y: ground + 0.22, z: position.z, sx: 0.32, sy: 0.08, sz: 0.32, ry: rotation * Math.PI * 0.5, color: 0x9b6b48, tag: 'courtyard-table' });
+      modules.trunks.push({ x: position.x, y: ground + 0.11, z: position.z, sx: 0.07, sy: 0.22, sz: 0.07, color: 0x76513c, tag: 'courtyard-table-leg' });
+      const benchOffset = rotateOffset(0, CELL_SIZE * 0.38, rotation);
+      modules.wood.push({ x: position.x + benchOffset.x, y: ground + 0.16, z: position.z + benchOffset.z, sx: 0.42, sy: 0.08, sz: 0.14, ry: rotation * Math.PI * 0.5, color: 0x956545, tag: 'courtyard-bench' });
     } else if (motif.type === 'retaining') {
       const stack = architecture.stacks[motif.stack];
       const direction = DIRECTIONS[motif.direction];
@@ -737,7 +1054,18 @@ export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): Vi
       const position = cellPosition(stack.x, stack.z, world);
       const top = world.heights[stack.cell] + stack.floors * BUILDING_FLOOR_HEIGHT + 0.72;
       modules.trunks.push({ x: position.x, y: top, z: position.z, sx: 0.04, sy: 0.82, sz: 0.04, color: 0x6a4938 });
-      modules.flags.push({ x: position.x + 0.18, y: top + 0.22, z: position.z, sx: 0.36, sy: 0.2, sz: 0.035, color: TOOL_COLORS[stack.kind] });
+      modules.cloth.push({
+        x: position.x + 0.18,
+        y: top + 0.22,
+        z: position.z,
+        sx: 0.36,
+        sy: 0.2,
+        sz: 0.035,
+        color: TOOL_COLORS[stack.kind],
+        tag: 'tower-pennant',
+        motionKind: 'pennant',
+        motionPhase: hashUnit(stack.cell, stack.floors, world.worldSeed ^ 0x5a17),
+      });
     }
   }
 
@@ -752,13 +1080,13 @@ export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): Vi
   for (const seed of intent.seeds) {
     if (seed.kind !== 'harbor' || seed.landmark === false) continue;
     const position = cellPosition(seed.x, seed.z, world);
-    addHarborPier(modules, seed, position.x, position.z);
+    addHarborPier(modules, features, seed, position.x, position.z, world);
   }
 
   for (let z = 0; z < world.height; z += 1) {
     for (let x = 0; x < world.width; x += 1) {
       const index = cellIndex(x, z, world.width);
-      if (!world.land[index] || occupiedCells.has(index)) continue;
+      if (!world.land[index] || occupiedCells.has(index) || decoratedCells.has(index)) continue;
       const position = cellPosition(x, z, world);
       const ground = world.heights[index];
       const role = world.roles[index] as CellRole;
@@ -777,7 +1105,7 @@ export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): Vi
     paths: compilePaths(world, intent, neighborhoods, occupiedCells),
     modules,
     features,
-    picks: compilePicks(world, intent, architecture, features),
+    picks: compilePicks(world, intent, architecture, features, contextualPicks),
   };
 }
 
@@ -791,6 +1119,9 @@ export function visualPlanHash(plan: VisualPlan): number {
         hash = Math.imul(hash ^ Math.round(value * 10000), 16777619) >>> 0;
       }
       for (const character of item.tag ?? '') hash = Math.imul(hash ^ character.charCodeAt(0), 16777619) >>> 0;
+      for (const character of item.motionKind ?? '') hash = Math.imul(hash ^ character.charCodeAt(0), 16777619) >>> 0;
+      hash = Math.imul(hash ^ Math.round((item.motionPhase ?? 0) * 10000), 16777619) >>> 0;
+      hash = Math.imul(hash ^ (item.ownerCell ?? -1), 16777619) >>> 0;
     }
   }
   for (const feature of plan.features) {

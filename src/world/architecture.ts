@@ -77,6 +77,7 @@ export interface StructureComponent {
 export type ArchitectureMotif =
   | { type: 'balcony'; stack: number; floor: number; direction: number }
   | { type: 'bridge'; from: number; to: number; cell: number; direction: number }
+  | { type: 'arch'; from: number; to: number; cell: number; direction: number }
   | { type: 'courtyard'; cell: number }
   | { type: 'retaining'; stack: number; direction: number }
   | { type: 'flag'; stack: number };
@@ -348,6 +349,7 @@ function buildMotifs(
   }
 
   const flagCandidates = new Map<number, number[]>();
+  const occupiedSpanCells = new Set<number>();
   for (let stackIndex = 0; stackIndex < stacks.length; stackIndex += 1) {
     const stack = stacks[stackIndex];
     if (stack.landmark && stack.kind === 'tower') {
@@ -355,18 +357,41 @@ function buildMotifs(
       candidates.push(stackIndex);
       flagCandidates.set(stack.componentId, candidates);
     }
-    if (stack.floors < 2) continue;
     for (const directionIndex of [0, 1]) {
       const direction = DIRECTIONS[directionIndex];
       const middleX = stack.x + direction.x;
       const middleZ = stack.z + direction.z;
-      const farCell = cellIndex(stack.x + direction.x * 2, stack.z + direction.z * 2, world.width);
+      const farX = stack.x + direction.x * 2;
+      const farZ = stack.z + direction.z * 2;
+      if (
+        middleX < 0
+        || middleZ < 0
+        || middleX >= world.width
+        || middleZ >= world.height
+        || farX < 0
+        || farZ < 0
+        || farX >= world.width
+        || farZ >= world.height
+      ) continue;
+      const farCell = cellIndex(farX, farZ, world.width);
       const farIndex = stackByCell.get(farCell);
-      if (farIndex === undefined || stacks[farIndex].floors < 2) continue;
+      if (farIndex === undefined) continue;
       const middleCell = cellIndex(middleX, middleZ, world.width);
+      if (occupiedSpanCells.has(middleCell)) continue;
       const role = world.roles[middleCell] as CellRole;
       if (role !== CellRole.Path && role !== CellRole.Plaza) continue;
-      motifs.push({ type: 'bridge', from: stackIndex, to: farIndex, cell: middleCell, direction: directionIndex });
+      if (stack.floors >= 2 && stacks[farIndex].floors >= 2) {
+        motifs.push({ type: 'bridge', from: stackIndex, to: farIndex, cell: middleCell, direction: directionIndex });
+        occupiedSpanCells.add(middleCell);
+      } else if (
+        role === CellRole.Path
+        && stack.districtKind === stacks[farIndex].districtKind
+        && (stack.kind === 'home' || stack.kind === 'market')
+        && (stacks[farIndex].kind === 'home' || stacks[farIndex].kind === 'market')
+      ) {
+        motifs.push({ type: 'arch', from: stackIndex, to: farIndex, cell: middleCell, direction: directionIndex });
+        occupiedSpanCells.add(middleCell);
+      }
     }
   }
 

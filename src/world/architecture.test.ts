@@ -72,6 +72,39 @@ describe('compileArchitecture', () => {
     expect(plan.motifs.some((motif) => motif.type === 'bridge' && motif.cell === middle)).toBe(true);
   });
 
+  it('adds a walk-through arch across a lane between low buildings', () => {
+    const seeds: SemanticSeed[] = [
+      { id: 1, kind: 'home', x: 19, z: 20, rotation: 1, floors: 1 },
+      { id: 2, kind: 'home', x: 21, z: 20, rotation: 3, floors: 1 },
+    ];
+    const intent: WorldIntent = { worldSeed: 4562, seeds, suppressedInfill: [] };
+    const world = generateWorld(intent);
+    world.roles.fill(CellRole.Open);
+    const middle = cellIndex(20, 20, world.width);
+    world.terrainLevels[middle] = 0;
+    world.roles[middle] = CellRole.Path;
+    const plan = compileArchitecture(world, intent);
+    expect(plan.motifs.some((motif) => motif.type === 'arch' && motif.cell === middle)).toBe(true);
+  });
+
+  it('emits only one span per path cell and keeps plazas clear', () => {
+    const seeds: SemanticSeed[] = [
+      { id: 1, kind: 'home', x: 19, z: 20, rotation: 1, floors: 1 },
+      { id: 2, kind: 'home', x: 21, z: 20, rotation: 3, floors: 1 },
+      { id: 3, kind: 'home', x: 20, z: 19, rotation: 0, floors: 1 },
+      { id: 4, kind: 'home', x: 20, z: 21, rotation: 2, floors: 1 },
+    ];
+    const intent: WorldIntent = { worldSeed: 1562, seeds, suppressedInfill: [] };
+    const world = generateWorld(intent);
+    world.roles.fill(CellRole.Open);
+    const middle = cellIndex(20, 20, world.width);
+    world.roles[middle] = CellRole.Path;
+    const pathPlan = compileArchitecture(world, intent);
+    expect(pathPlan.motifs.filter((motif) => (motif.type === 'arch' || motif.type === 'bridge') && motif.cell === middle)).toHaveLength(1);
+    world.roles[middle] = CellRole.Plaza;
+    expect(compileArchitecture(world, intent).motifs.some((motif) => motif.type === 'arch' && motif.cell === middle)).toBe(false);
+  });
+
   it('plants an empty cell enclosed on three sides', () => {
     const seeds: SemanticSeed[] = [
       { id: 1, kind: 'home', x: 19, z: 20, rotation: 1, floors: 1 },
