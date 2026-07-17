@@ -79,10 +79,6 @@ interface Candidate {
   hash: number;
 }
 
-function isBuildingRole(role: CellRole): boolean {
-  return role === CellRole.Home || role === CellRole.Shop || role === CellRole.Warehouse;
-}
-
 function rolesConflict(a: CellRole, b: CellRole): boolean {
   return (
     (a === CellRole.Garden && (b === CellRole.Warehouse || b === CellRole.Dock))
@@ -106,20 +102,6 @@ function isCoastal(cell: number, input: NeighborhoodInput): boolean {
     const nz = z + direction.z;
     return nx < 0 || nz < 0 || nx >= input.width || nz >= input.height
       || input.land[cellIndex(nx, nz, input.width)] === 0;
-  });
-}
-
-function touchesRaisedTerrain(cell: number, input: NeighborhoodInput): boolean {
-  const x = cell % input.width;
-  const z = Math.floor(cell / input.width);
-  return DIRECTIONS.some((direction) => {
-    const nx = x + direction.x;
-    const nz = z + direction.z;
-    return nx >= 0
-      && nz >= 0
-      && nx < input.width
-      && nz < input.height
-      && input.terrainLevels[cellIndex(nx, nz, input.width)] > input.terrainLevels[cell];
   });
 }
 
@@ -206,7 +188,6 @@ function findCandidates(
         || plan.directiveByCell.has(cell)
       ) continue;
       if (role !== CellRole.Plaza && input.routeMask[cell]) continue;
-      if (isBuildingRole(role) && touchesRaisedTerrain(cell, input)) continue;
       if ((role === CellRole.Garden || role === CellRole.Trees) && input.terrain[cell] === TerrainType.Beach) continue;
       if (role === CellRole.Dock && !isCoastal(cell, input)) continue;
       const frontageDirection = directionToward(cell, frontageTargets, input);
@@ -280,7 +261,6 @@ function planMarket(seed: SemanticSeed, plan: NeighborhoodPlan, input: Neighborh
     .filter((cell) => plan.ownerByCell[cell] === seed.id
       && input.land[cell]
       && input.terrainLevels[cell] === 0
-      && !touchesRaisedTerrain(cell, input)
       && !input.harborAccessMask[cell]
       && !seedCells.has(cell)
       && !suppressed.has(cell)

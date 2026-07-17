@@ -559,6 +559,11 @@ export class IslandRenderer {
       const bodyHeight = stack.floors * BUILDING_FLOOR_HEIGHT;
       const componentSize = componentSizes.get(stack.componentId) ?? 1;
       const color = stack.kind === 'tower' ? 0xd5caa9 : componentColors.get(stack.componentId) ?? WALL_COLORS[0];
+      const inset = CELL_SIZE * 0.1;
+      const cliffSouth = Number((stack.terrainInsetMask & (1 << 0)) !== 0);
+      const cliffEast = Number((stack.terrainInsetMask & (1 << 1)) !== 0);
+      const cliffNorth = Number((stack.terrainInsetMask & (1 << 2)) !== 0);
+      const cliffWest = Number((stack.terrainInsetMask & (1 << 3)) !== 0);
       modules.shadows.push({
         x: position.x,
         y: ground + 0.012,
@@ -569,12 +574,12 @@ export class IslandRenderer {
         rx: -Math.PI * 0.5,
       });
       const body = {
-        x: position.x,
+        x: position.x + (cliffWest - cliffEast) * inset * 0.5,
         y: ground + bodyHeight / 2,
-        z: position.z,
-        sx: CELL_SIZE,
+        z: position.z + (cliffNorth - cliffSouth) * inset * 0.5,
+        sx: CELL_SIZE - (cliffEast + cliffWest) * inset,
         sy: bodyHeight,
-        sz: CELL_SIZE,
+        sz: CELL_SIZE - (cliffSouth + cliffNorth) * inset,
         color,
       };
       if (stack.kind === 'tower' && componentSize === 1) modules.towerBodies.push(body);
@@ -583,8 +588,15 @@ export class IslandRenderer {
 
     for (const roof of architecture.roofs) {
       const start = this.cellPosition(roof.x, roof.z, world);
-      const centerX = start.x + (roof.width - 1) * CELL_SIZE * 0.5;
-      const centerZ = start.z + (roof.depth - 1) * CELL_SIZE * 0.5;
+      const roofInset = CELL_SIZE * 0.11;
+      const cliffSouth = Number((roof.terrainInsetMask & (1 << 0)) !== 0);
+      const cliffEast = Number((roof.terrainInsetMask & (1 << 1)) !== 0);
+      const cliffNorth = Number((roof.terrainInsetMask & (1 << 2)) !== 0);
+      const cliffWest = Number((roof.terrainInsetMask & (1 << 3)) !== 0);
+      const centerX = start.x + (roof.width - 1) * CELL_SIZE * 0.5 + (cliffWest - cliffEast) * roofInset * 0.5;
+      const centerZ = start.z + (roof.depth - 1) * CELL_SIZE * 0.5 + (cliffNorth - cliffSouth) * roofInset * 0.5;
+      const roofWorldWidth = roof.width * CELL_SIZE * 0.98 - (cliffEast + cliffWest) * roofInset;
+      const roofWorldDepth = roof.depth * CELL_SIZE * 0.98 - (cliffSouth + cliffNorth) * roofInset;
       const ground = world.heights[roof.cells[0]];
       const top = ground + roof.floors * BUILDING_FLOOR_HEIGHT;
       const roofHeight = roof.kind === 'tower' ? 0.72 : roof.kind === 'market' ? 0.46 : 0.4;
@@ -600,9 +612,9 @@ export class IslandRenderer {
           x: centerX,
           y: top + roofHeight / 2,
           z: centerZ,
-          sx: roof.width * CELL_SIZE * 0.8,
+          sx: roofWorldWidth * 0.82,
           sy: roofHeight,
-          sz: roof.depth * CELL_SIZE * 0.8,
+          sz: roofWorldDepth * 0.82,
           color: roofColor,
         });
       } else if (
@@ -613,20 +625,20 @@ export class IslandRenderer {
           x: centerX,
           y: top + roofHeight / 2,
           z: centerZ,
-          sx: roof.width * CELL_SIZE * 0.98,
+          sx: roofWorldWidth,
           sy: roofHeight,
-          sz: roof.depth * CELL_SIZE * 0.98,
+          sz: roofWorldDepth,
           color: roofColor,
         });
       } else {
-        const footprint = orientGableFootprint(roof.width, roof.depth);
+        const footprint = orientGableFootprint(roofWorldWidth, roofWorldDepth);
         modules.gableRoofs.push({
           x: centerX,
           y: top + roofHeight / 2,
           z: centerZ,
-          sx: footprint.localWidth * CELL_SIZE * 0.98,
+          sx: footprint.localWidth,
           sy: roofHeight,
-          sz: footprint.localDepth * CELL_SIZE * 0.98,
+          sz: footprint.localDepth,
           ry: footprint.quarterTurns * Math.PI * 0.5,
           color: roofColor,
         });
@@ -751,6 +763,25 @@ export class IslandRenderer {
             color: offset < 0 ? 0x699f63 : 0x86aa60,
           });
         }
+      } else if (motif.type === 'retaining') {
+        const stack = architecture.stacks[motif.stack];
+        const direction = CARDINAL_DIRECTIONS[motif.direction];
+        const position = this.cellPosition(stack.x, stack.z, world);
+        const angle = motif.direction * Math.PI * 0.5;
+        const height = Math.min(
+          stack.floors * BUILDING_FLOOR_HEIGHT,
+          stack.cliffLevels[motif.direction] * TERRAIN_LEVEL_HEIGHT,
+        );
+        modules.bodies.push({
+          x: position.x + direction.x * CELL_SIZE * 0.45,
+          y: world.heights[stack.cell] + height * 0.5,
+          z: position.z + direction.z * CELL_SIZE * 0.45,
+          sx: CELL_SIZE * 0.88,
+          sy: height,
+          sz: 0.14,
+          ry: angle,
+          color: 0x77766d,
+        });
       } else {
         const stack = architecture.stacks[motif.stack];
         const position = this.cellPosition(stack.x, stack.z, world);

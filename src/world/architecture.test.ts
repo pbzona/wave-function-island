@@ -49,7 +49,12 @@ describe('compileArchitecture', () => {
     const covered = plan.roofs.flatMap((roof) => roof.cells);
     expect(new Set(covered).size).toBe(plan.stacks.length);
     expect(covered).toHaveLength(plan.stacks.length);
-    expect(architectureHash(plan)).toBe(architectureHash(plan));
+    expect(architectureHash(plan)).toBe(architectureHash(architectureFor([
+      { id: 1, kind: 'home', x: 20, z: 20, rotation: 0, floors: 2 },
+      { id: 2, kind: 'home', x: 21, z: 20, rotation: 0, floors: 2 },
+      { id: 3, kind: 'market', x: 20, z: 21, rotation: 0, floors: 2 },
+      { id: 4, kind: 'tower', x: 22, z: 20, rotation: 0, floors: 3 },
+    ])));
   });
 
   it('adds a bridge over a path between tall buildings', () => {
@@ -101,5 +106,45 @@ describe('compileArchitecture', () => {
     const plan = compileArchitecture(world, intent);
     expect(plan.stacks.find((stack) => stack.cell === cell)?.landmark).toBe(false);
     expect(plan.motifs.filter((motif) => motif.type === 'flag')).toHaveLength(0);
+  });
+
+  it('keeps a landmark market under its own civic roof', () => {
+    const plan = architectureFor([
+      { id: 1, kind: 'market', x: 20, z: 20, rotation: 0, floors: 1, landmark: true },
+      { id: 2, kind: 'market', x: 21, z: 20, rotation: 0, floors: 1, landmark: false },
+    ]);
+    const marketCell = cellIndex(20, 20, 41);
+    const marketRoof = plan.roofs.find((roof) => roof.cells.includes(marketCell));
+    expect(marketRoof?.kind).toBe('market');
+    expect(marketRoof?.cells).toEqual([marketCell]);
+  });
+
+  it('faces an accessible path and suppresses facade details against a cliff', () => {
+    const seeds: SemanticSeed[] = [
+      { id: 1, kind: 'home', x: 20, z: 20, rotation: 0, floors: 3, landmark: true },
+    ];
+    const intent: WorldIntent = { worldSeed: 5591, seeds, suppressedInfill: [] };
+    const world = generateWorld(intent);
+    world.roles.fill(CellRole.Open);
+    const center = cellIndex(20, 20, world.width);
+    const south = cellIndex(20, 21, world.width);
+    const east = cellIndex(21, 20, world.width);
+    for (const cell of [center, south, east, cellIndex(20, 19, world.width), cellIndex(19, 20, world.width)]) {
+      world.land[cell] = 1;
+      world.terrainLevels[cell] = 0;
+    }
+    world.terrainLevels[south] = 1;
+    world.roles[east] = CellRole.Path;
+    world.routeMask[east] = 1;
+    const plan = compileArchitecture(world, intent);
+    const stack = plan.stacks.find((item) => item.cell === center);
+    expect(stack).toBeDefined();
+    if (!stack) return;
+    expect(stack.cliffMask).toBe(1);
+    expect(stack.frontDirection).toBe(1);
+    expect(plan.walls
+      .filter((wall) => wall.stack === plan.stacks.indexOf(stack) && wall.direction === 0)
+      .map((wall) => wall.floor)).toEqual([2]);
+    expect(plan.motifs).toContainEqual({ type: 'retaining', stack: plan.stacks.indexOf(stack), direction: 0 });
   });
 });

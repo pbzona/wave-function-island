@@ -121,4 +121,41 @@ describe('planNeighborhoods', () => {
     expect(first.districtKindByCell).toEqual(second.districtKindByCell);
     expect(first.frontageByCell).toEqual(second.frontageByCell);
   });
+
+  it('can plan a home directly beside raised terrain', () => {
+    const width = 7;
+    const count = width * width;
+    const land = new Uint8Array(count).fill(1);
+    const terrainLevels = new Uint8Array(count);
+    const terrain = new Uint8Array(count).fill(2);
+    const routeMask = new Uint8Array(count);
+    const harborAccessMask = new Uint8Array(count);
+    routeMask[cellIndex(3, 4, width)] = 1;
+    for (const [x, z] of [[1, 4], [5, 4], [2, 5], [4, 5]] as const) {
+      terrainLevels[cellIndex(x, z, width)] = 1;
+    }
+    const plan = planNeighborhoods({
+      width,
+      height: width,
+      worldSeed: 391,
+      land,
+      terrainLevels,
+      terrain,
+      routeMask,
+      harborAccessMask,
+      seeds: [{ id: 1, kind: 'home', x: 3, z: 3, rotation: 0, landmark: true }],
+    });
+    const home = plan.directives.find((directive) => directive.role === CellRole.Home);
+    expect(home).toBeDefined();
+    if (!home) return;
+    const x = home.cell % width;
+    const z = Math.floor(home.cell / width);
+    const touchesCliff = [
+      { x: 0, z: 1 },
+      { x: 1, z: 0 },
+      { x: 0, z: -1 },
+      { x: -1, z: 0 },
+    ].some((direction) => terrainLevels[cellIndex(x + direction.x, z + direction.z, width)] > 0);
+    expect(touchesCliff).toBe(true);
+  });
 });

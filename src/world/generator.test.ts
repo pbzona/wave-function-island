@@ -92,25 +92,40 @@ describe('generateWorld', () => {
         expect([CellRole.Open, CellRole.Trees, CellRole.Rock]).toContain(world.roles[index]);
       }
       for (let index = 0; index < world.roles.length; index += 1) {
-        if (![CellRole.Home, CellRole.Shop, CellRole.Warehouse].includes(world.roles[index] as CellRole)) continue;
-        const x = index % world.width;
-        const z = Math.floor(index / world.width);
-        const touchesCliff = DIRECTIONS.some((direction) => {
-          const nx = x + direction.x;
-          const nz = z + direction.z;
-          return nx >= 0
-            && nz >= 0
-            && nx < world.width
-            && nz < world.height
-            && world.terrainLevels[cellIndex(nx, nz, world.width)] > 0;
-        });
-        expect(touchesCliff).toBe(false);
+        if ([CellRole.Home, CellRole.Shop, CellRole.Warehouse].includes(world.roles[index] as CellRole)) {
+          expect(world.terrainLevels[index]).toBe(0);
+        }
       }
     }
   });
 
   it('is deterministic for the same intent', () => {
     expect(worldHash(generateWorld(intent))).toBe(worldHash(generateWorld(intent)));
+  });
+
+  it('keeps planned buildings on level ground', () => {
+    let generatedBuildings = 0;
+    for (let sample = 0; sample < 12; sample += 1) {
+      const world = generateWorld({
+        worldSeed: 62000 + sample,
+        seeds: [
+          { id: 1, kind: 'home', x: 23, z: 20, rotation: 3, landmark: true },
+          { id: 2, kind: 'market', x: 18, z: 22, rotation: 0, landmark: true },
+          { id: 3, kind: 'harbor', x: 20, z: 26, rotation: 0, landmark: true },
+        ],
+      });
+      const seedCells = new Set([
+        cellIndex(23, 20, world.width),
+        cellIndex(18, 22, world.width),
+        cellIndex(20, 26, world.width),
+      ]);
+      for (let index = 0; index < world.roles.length; index += 1) {
+        if (seedCells.has(index) || ![CellRole.Home, CellRole.Shop, CellRole.Warehouse].includes(world.roles[index] as CellRole)) continue;
+        generatedBuildings += 1;
+        expect(world.terrainLevels[index]).toBe(0);
+      }
+    }
+    expect(generatedBuildings).toBeGreaterThan(12);
   });
 
   it('keeps every semantic seed on land with its landmark role', () => {
