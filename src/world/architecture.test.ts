@@ -87,13 +87,16 @@ describe('compileArchitecture', () => {
     expect(plan.motifs.some((motif) => motif.type === 'courtyard' && motif.cell === center)).toBe(true);
   });
 
-  it('emits at most one flag for a connected market structure', () => {
+  it('reserves the legacy roof flag for tower landmarks', () => {
     const plan = architectureFor([
       { id: 1, kind: 'market', x: 19, z: 20, rotation: 0, floors: 1, landmark: true },
       { id: 2, kind: 'market', x: 20, z: 20, rotation: 0, floors: 1, landmark: true },
       { id: 3, kind: 'market', x: 21, z: 20, rotation: 0, floors: 1, landmark: true },
     ]);
-    expect(plan.motifs.filter((motif) => motif.type === 'flag')).toHaveLength(1);
+    expect(plan.motifs.filter((motif) => motif.type === 'flag')).toHaveLength(0);
+    expect(architectureFor([
+      { id: 1, kind: 'tower', x: 20, z: 20, rotation: 0, floors: 2, landmark: true },
+    ]).motifs.filter((motif) => motif.type === 'flag')).toHaveLength(1);
   });
 
   it('does not treat generated infill as a landmark', () => {

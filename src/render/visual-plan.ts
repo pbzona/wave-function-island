@@ -3,7 +3,9 @@ import {
   compileArchitecture,
   orientGableFootprint,
   type ArchitecturePlan,
+  type ResolvedStack,
 } from '../world/architecture';
+import { planNeighborhoods, type NeighborhoodDirective, type NeighborhoodPlan } from '../world/neighborhoods';
 import { hashCoordinates, hashUnit } from '../world/random';
 import {
   CELL_SIZE,
@@ -20,6 +22,12 @@ const TAU = Math.PI * 2;
 export const WALL_COLORS = [0xf6dfb5, 0xed9a79, 0xb9d9b9, 0xf4cfc3, 0xdfbd75, 0xd8d0b8];
 export const ROOF_COLORS = [0xc74f46, 0xd2763f, 0x3f7778, 0x74506c, 0xb65d4d];
 const LEAF_COLORS = [0x4f8b5d, 0x699f63, 0x3f7760, 0x86aa60];
+const DISTRICT_WALL_COLORS: Record<SeedKind, number[]> = {
+  home: [0xf3dfb9, 0xeaa184, 0xbfd9bb, 0xf1cfc2, 0xd9c180],
+  market: [0xf3d79a, 0xe9a579, 0xf0c17d, 0xe98c72],
+  harbor: [0xd6c49d, 0xb8c9b5, 0xd4ad83, 0x9ebbbb],
+  tower: [0xd5caa9],
+};
 
 export const TOOL_COLORS: Record<SeedKind, number> = {
   home: 0xf2a06f,
@@ -46,6 +54,7 @@ export interface InstanceSpec {
   ry?: number;
   rz?: number;
   color?: number;
+  tag?: string;
 }
 
 export interface ModuleBuckets {
@@ -68,6 +77,18 @@ export interface VisualPlan {
   architecture: ArchitecturePlan;
   paths: InstanceSpec[];
   modules: ModuleBuckets;
+  features: VisualFeature[];
+  picks: PickSpec[];
+}
+
+export interface PickSpec extends InstanceSpec {
+  targetCell: number;
+}
+
+export interface VisualFeature {
+  type: 'market-hall' | 'market-arcade' | 'market-sign' | 'market-lantern' | 'market-stall' | 'market-produce';
+  cell: number;
+  ownerSeedId: number;
 }
 
 function createBuckets(): ModuleBuckets {
@@ -103,7 +124,171 @@ function rotateOffset(x: number, z: number, rotation: number): { x: number; z: n
   };
 }
 
-function compilePaths(world: WorldSnapshot, intent: WorldIntent): InstanceSpec[] {
+function wallColorForStack(stack: ResolvedStack, worldSeed: number): number {
+  if (stack.kind === 'tower') return DISTRICT_WALL_COLORS.tower[0];
+  if (stack.kind === 'market' && stack.landmark) return 0xf2d08b;
+  const palette = DISTRICT_WALL_COLORS[stack.districtKind];
+  const districtKey = stack.districtSeedId >= 0 ? stack.districtSeedId : stack.cell;
+  const base = hashCoordinates(districtKey, worldSeed, 0x61a7) % palette.length;
+  const variation = stack.source === 'infill' ? hashCoordinates(stack.cell, worldSeed, 0x91d3) % 2 : 0;
+  return palette[(base + variation) % palette.length];
+}
+
+function addStripedCanopy(
+  modules: ModuleBuckets,
+  x: number,
+  y: number,
+  z: number,
+  directionIndex: number,
+  width: number,
+  depth: number,
+  tag: string,
+): void {
+  const direction = DIRECTIONS[directionIndex];
+  const tangent = { x: direction.z, z: -direction.x };
+  const stripeCount = 5;
+  const stripeWidth = width / stripeCount;
+  for (let stripe = 0; stripe < stripeCount; stripe += 1) {
+    const offset = (stripe - (stripeCount - 1) * 0.5) * stripeWidth;
+    modules.awnings.push({
+      x: x + tangent.x * offset,
+      y,
+      z: z + tangent.z * offset,
+      sx: stripeWidth,
+      sy: 0.075,
+      sz: depth,
+      ry: directionIndex * Math.PI * 0.5,
+      color: stripe % 2 === 0 ? 0xc85449 : 0xf5dfb1,
+      tag,
+    });
+  }
+}
+
+function addMarketSquareProps(
+  modules: ModuleBuckets,
+  features: VisualFeature[],
+  directive: NeighborhoodDirective,
+  world: WorldSnapshot,
+  slot: number,
+): void {
+  const x = directive.cell % world.width;
+  const z = Math.floor(directive.cell / world.width);
+  const position = cellPosition(x, z, world);
+  const ground = world.heights[directive.cell];
+  const directionIndex = directive.frontageDirection >= 0 ? directive.frontageDirection : 0;
+  const direction = DIRECTIONS[directionIndex];
+  const tangent = { x: direction.z, z: -direction.x };
+  const side = hashUnit(directive.cell, directive.ownerSeedId, world.worldSeed ^ 0xa513) < 0.5 ? -1 : 1;
+
+  if (slot === 0) {
+    const centerX = position.x + tangent.x * side * CELL_SIZE * 0.18 - direction.x * CELL_SIZE * 0.08;
+    const centerZ = position.z + tangent.z * side * CELL_SIZE * 0.18 - direction.z * CELL_SIZE * 0.08;
+    const canopyWidth = CELL_SIZE * 0.54;
+    addStripedCanopy(modules, centerX, ground + 0.68, centerZ, directionIndex, canopyWidth, 0.34, 'market-stall-cloth');
+    for (const postSide of [-1, 1]) {
+      modules.trunks.push({
+        x: centerX + tangent.x * postSide * canopyWidth * 0.42,
+        y: ground + 0.34,
+        z: centerZ + tangent.z * postSide * canopyWidth * 0.42,
+        sx: 0.045,
+        sy: 0.68,
+        sz: 0.045,
+        color: 0x76513c,
+        tag: 'market-stall-post',
+      });
+    }
+    modules.wood.push({ x: centerX, y: ground + 0.3, z: centerZ, sx: canopyWidth * 0.9, sy: 0.1, sz: 0.28, ry: directionIndex * Math.PI * 0.5, color: 0x9a6a45, tag: 'market-stall-table' });
+    for (let item = 0; item < 3; item += 1) {
+      const offset = (item - 1) * canopyWidth * 0.27;
+      modules.rocks.push({
+        x: centerX + tangent.x * offset,
+        y: ground + 0.4,
+        z: centerZ + tangent.z * offset,
+        sx: 0.12,
+        sy: 0.08,
+        sz: 0.12,
+        color: [0xc96b4d, 0x7d9a58, 0xd7a84d][item],
+        tag: 'market-produce',
+      });
+    }
+    features.push({ type: 'market-stall', cell: directive.cell, ownerSeedId: directive.ownerSeedId });
+    return;
+  }
+
+  const edgeX = position.x - tangent.x * side * CELL_SIZE * 0.27;
+  const edgeZ = position.z - tangent.z * side * CELL_SIZE * 0.27;
+  for (let crate = 0; crate < 2; crate += 1) {
+    modules.wood.push({
+      x: edgeX + direction.x * crate * 0.2,
+      y: ground + 0.11 + crate * 0.04,
+      z: edgeZ + direction.z * crate * 0.2,
+      sx: 0.24,
+      sy: 0.22,
+      sz: 0.24,
+      ry: (directionIndex + crate) * Math.PI * 0.5,
+      color: crate === 0 ? 0xa9764d : 0x8d6244,
+      tag: 'market-crate',
+    });
+  }
+  modules.trunks.push({ x: edgeX - direction.x * 0.2, y: ground + 0.14, z: edgeZ - direction.z * 0.2, sx: 0.19, sy: 0.28, sz: 0.19, color: 0x8c5d3f, tag: 'market-barrel' });
+  features.push({ type: 'market-produce', cell: directive.cell, ownerSeedId: directive.ownerSeedId });
+}
+
+function compilePicks(
+  world: WorldSnapshot,
+  intent: WorldIntent,
+  architecture: ArchitecturePlan,
+  features: readonly VisualFeature[],
+): PickSpec[] {
+  const picks: PickSpec[] = [];
+  for (const stack of architecture.stacks) {
+    const position = cellPosition(stack.x, stack.z, world);
+    const marketHall = stack.kind === 'market' && stack.landmark;
+    const bodyHeight = stack.floors * BUILDING_FLOOR_HEIGHT + (marketHall ? 0.16 : 0);
+    const roofHeight = stack.kind === 'tower' ? 0.72 : marketHall ? 0.58 + 0.44 : stack.kind === 'market' ? 0.46 : 0.4;
+    const height = bodyHeight + roofHeight;
+    const front = DIRECTIONS[stack.frontDirection] ?? DIRECTIONS[0];
+    const frontageDepth = marketHall ? 0.36 : 0;
+    picks.push({
+      x: position.x + front.x * frontageDepth * 0.5,
+      y: world.heights[stack.cell] + height * 0.5,
+      z: position.z + front.z * frontageDepth * 0.5,
+      sx: CELL_SIZE * 0.96 + Math.abs(front.x) * frontageDepth,
+      sy: height,
+      sz: CELL_SIZE * 0.96 + Math.abs(front.z) * frontageDepth,
+      targetCell: stack.cell,
+      tag: marketHall ? 'market-hall-pick' : 'building-pick',
+    });
+  }
+
+  const seedById = new Map(intent.seeds.map((seed) => [seed.id, seed]));
+  for (const feature of features) {
+    if (feature.type !== 'market-stall' && feature.type !== 'market-produce') continue;
+    const owner = seedById.get(feature.ownerSeedId);
+    if (!owner) continue;
+    const x = feature.cell % world.width;
+    const z = Math.floor(feature.cell / world.width);
+    const position = cellPosition(x, z, world);
+    picks.push({
+      x: position.x,
+      y: world.heights[feature.cell] + 0.42,
+      z: position.z,
+      sx: CELL_SIZE * 0.86,
+      sy: 0.84,
+      sz: CELL_SIZE * 0.86,
+      targetCell: cellIndex(owner.x, owner.z, world.width),
+      tag: 'market-feature-pick',
+    });
+  }
+  return picks;
+}
+
+function compilePaths(
+  world: WorldSnapshot,
+  intent: WorldIntent,
+  neighborhoods: NeighborhoodPlan,
+  occupiedCells: ReadonlySet<number>,
+): InstanceSpec[] {
   const items: InstanceSpec[] = [];
   const seedCells = new Set(intent.seeds.map((seed) => cellIndex(seed.x, seed.z, world.width)));
   const connects = (x: number, z: number): boolean => {
@@ -119,11 +304,37 @@ function compilePaths(world: WorldSnapshot, intent: WorldIntent): InstanceSpec[]
       const position = cellPosition(x, z, world);
       const elevation = world.heights[index] + 0.025;
       if (world.roles[index] === CellRole.Plaza) {
-        items.push({ x: position.x, y: elevation, z: position.z, sx: CELL_SIZE * 0.86, sy: 0.045, sz: CELL_SIZE * 0.86 });
+        if (occupiedCells.has(index)) continue;
+        const directive = neighborhoods.directiveByCell.get(index);
+        const marketPaving = directive?.purpose === 'square';
+        items.push({
+          x: position.x,
+          y: elevation,
+          z: position.z,
+          sx: CELL_SIZE * 0.88,
+          sy: 0.045,
+          sz: CELL_SIZE * 0.88,
+          color: marketPaving ? 0xe5b27c : 0xdcc28e,
+          tag: marketPaving ? 'market-paving' : 'plaza-paving',
+        });
+        if (directive?.purpose === 'square') {
+          for (const [offsetX, offsetZ] of [[-0.23, -0.23], [0.23, -0.23], [-0.23, 0.23], [0.23, 0.23]]) {
+            items.push({
+              x: position.x + offsetX * CELL_SIZE,
+              y: elevation + 0.026,
+              z: position.z + offsetZ * CELL_SIZE,
+              sx: CELL_SIZE * 0.28,
+              sy: 0.018,
+              sz: CELL_SIZE * 0.28,
+              color: 0xefc596,
+              tag: 'market-paver',
+            });
+          }
+        }
         continue;
       }
       if (world.roles[index] !== CellRole.Path) continue;
-      items.push({ x: position.x, y: elevation, z: position.z, sx: CELL_SIZE * 0.43, sy: 0.045, sz: CELL_SIZE * 0.43 });
+      items.push({ x: position.x, y: elevation, z: position.z, sx: CELL_SIZE * 0.43, sy: 0.045, sz: CELL_SIZE * 0.43, color: 0xd8c18e, tag: 'path' });
       for (const direction of DIRECTIONS) {
         if (!connects(x + direction.x, z + direction.z)) continue;
         const horizontal = direction.x !== 0;
@@ -134,6 +345,8 @@ function compilePaths(world: WorldSnapshot, intent: WorldIntent): InstanceSpec[]
           sx: horizontal ? CELL_SIZE * 0.66 : CELL_SIZE * 0.28,
           sy: 0.045,
           sz: horizontal ? CELL_SIZE * 0.28 : CELL_SIZE * 0.66,
+          color: 0xd8c18e,
+          tag: 'path-connector',
         });
       }
     }
@@ -242,22 +455,38 @@ function addCellDock(
 
 export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): VisualPlan {
   const modules = createBuckets();
-  const architecture = compileArchitecture(world, intent);
+  const features: VisualFeature[] = [];
+  const neighborhoods = planNeighborhoods({
+    width: world.width,
+    height: world.height,
+    worldSeed: world.worldSeed,
+    land: world.land,
+    terrainLevels: world.terrainLevels,
+    terrain: world.terrain,
+    routeMask: world.routeMask,
+    harborAccessMask: world.harborAccessMask,
+    seeds: intent.seeds,
+    suppressedInfill: intent.suppressedInfill,
+  });
+  const architecture = compileArchitecture(world, intent, neighborhoods);
   const occupiedCells = new Set(architecture.stacks.map((stack) => stack.cell));
   const componentSizes = new Map(architecture.components.map((component) => [component.id, component.stacks.length]));
+  const stackByCell = new Map(architecture.stacks.map((stack) => [stack.cell, stack]));
+  const stackColors = new Map(architecture.stacks.map((stack) => [stack.cell, wallColorForStack(stack, world.worldSeed)]));
   const componentColors = new Map(
-    architecture.components.map((component) => [
-      component.id,
-      WALL_COLORS[hashCoordinates(component.id, world.worldSeed, 0x61a7) % WALL_COLORS.length],
-    ]),
+    architecture.components.map((component) => {
+      const first = architecture.stacks[component.stacks[0]];
+      return [component.id, stackColors.get(first.cell) ?? WALL_COLORS[0]];
+    }),
   );
 
   for (const stack of architecture.stacks) {
     const position = cellPosition(stack.x, stack.z, world);
     const ground = world.heights[stack.cell];
-    const bodyHeight = stack.floors * BUILDING_FLOOR_HEIGHT;
+    const isMarketHall = stack.kind === 'market' && stack.landmark;
+    const bodyHeight = stack.floors * BUILDING_FLOOR_HEIGHT + (isMarketHall ? 0.16 : 0);
     const componentSize = componentSizes.get(stack.componentId) ?? 1;
-    const color = stack.kind === 'tower' ? 0xd5caa9 : componentColors.get(stack.componentId) ?? WALL_COLORS[0];
+    const color = stackColors.get(stack.cell) ?? WALL_COLORS[0];
     const inset = CELL_SIZE * 0.1;
     const cliffSouth = Number((stack.terrainInsetMask & (1 << 0)) !== 0);
     const cliffEast = Number((stack.terrainInsetMask & (1 << 1)) !== 0);
@@ -272,17 +501,32 @@ export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): Vi
       sz: 1,
       rx: -Math.PI * 0.5,
     });
+    const plinthHeight = isMarketHall ? 0.14 : 0;
     const body = {
       x: position.x + (cliffWest - cliffEast) * inset * 0.5,
-      y: ground + bodyHeight / 2,
+      y: ground + plinthHeight + (bodyHeight - plinthHeight) / 2,
       z: position.z + (cliffNorth - cliffSouth) * inset * 0.5,
       sx: CELL_SIZE - (cliffEast + cliffWest) * inset,
-      sy: bodyHeight,
+      sy: bodyHeight - plinthHeight,
       sz: CELL_SIZE - (cliffSouth + cliffNorth) * inset,
       color,
+      tag: isMarketHall ? 'market-hall-body' : 'building-body',
     };
     if (stack.kind === 'tower' && componentSize === 1) modules.towerBodies.push(body);
     else modules.bodies.push(body);
+    if (isMarketHall) {
+      modules.bodies.push({
+        x: body.x,
+        y: ground + plinthHeight * 0.5,
+        z: body.z,
+        sx: body.sx,
+        sy: plinthHeight,
+        sz: body.sz,
+        color: 0xc87a58,
+        tag: 'market-hall-plinth',
+      });
+      features.push({ type: 'market-hall', cell: stack.cell, ownerSeedId: stack.districtSeedId });
+    }
   }
 
   for (const roof of architecture.roofs) {
@@ -297,22 +541,25 @@ export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): Vi
     const roofWorldWidth = roof.width * CELL_SIZE * 0.98 - (cliffEast + cliffWest) * roofInset;
     const roofWorldDepth = roof.depth * CELL_SIZE * 0.98 - (cliffSouth + cliffNorth) * roofInset;
     const ground = world.heights[roof.cells[0]];
-    const top = ground + roof.floors * BUILDING_FLOOR_HEIGHT;
-    const roofHeight = roof.kind === 'tower' ? 0.72 : roof.kind === 'market' ? 0.46 : 0.4;
+    const marketHall = roof.cells.map((cell) => stackByCell.get(cell)).find((stack) => stack?.kind === 'market' && stack.landmark);
+    const top = ground + roof.floors * BUILDING_FLOOR_HEIGHT + (marketHall ? 0.16 : 0);
+    const roofHeight = roof.kind === 'tower' ? 0.72 : marketHall ? 0.58 : roof.kind === 'market' ? 0.46 : 0.4;
     const roofColor = roof.kind === 'harbor'
       ? 0x46797a
-      : roof.kind === 'market'
-        ? 0xc9564d
+      : marketHall
+        ? 0xb94e42
+        : roof.kind === 'market'
+          ? 0xc96050
         : roof.kind === 'tower'
           ? 0x76516e
           : ROOF_COLORS[hashCoordinates(roof.componentId, roof.floors, world.worldSeed) % ROOF_COLORS.length];
     if (roof.kind === 'tower') {
-      modules.towerRoofs.push({ x: centerX, y: top + roofHeight / 2, z: centerZ, sx: roofWorldWidth * 0.82, sy: roofHeight, sz: roofWorldDepth * 0.82, color: roofColor });
+      modules.towerRoofs.push({ x: centerX, y: top + roofHeight / 2, z: centerZ, sx: roofWorldWidth * 0.82, sy: roofHeight, sz: roofWorldDepth * 0.82, color: roofColor, tag: 'tower-roof' });
     } else if (
       (roof.kind === 'market' && roof.width === 1 && roof.depth === 1)
       || (roof.kind !== 'market' && roof.width === roof.depth && roof.width > 1 && roof.width <= 2)
     ) {
-      modules.hipRoofs.push({ x: centerX, y: top + roofHeight / 2, z: centerZ, sx: roofWorldWidth, sy: roofHeight, sz: roofWorldDepth, color: roofColor });
+      modules.hipRoofs.push({ x: centerX, y: top + roofHeight / 2, z: centerZ, sx: roofWorldWidth, sy: roofHeight, sz: roofWorldDepth, color: roofColor, tag: marketHall ? 'market-hall-roof' : 'hip-roof' });
     } else {
       const footprint = orientGableFootprint(roofWorldWidth, roofWorldDepth);
       modules.gableRoofs.push({
@@ -324,7 +571,27 @@ export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): Vi
         sz: footprint.localDepth,
         ry: footprint.quarterTurns * Math.PI * 0.5,
         color: roofColor,
+        tag: 'gable-roof',
       });
+    }
+    if (marketHall) {
+      const lanternBaseY = top + roofHeight + 0.11;
+      modules.bodies.push({ x: centerX, y: lanternBaseY, z: centerZ, sx: 0.3, sy: 0.22, sz: 0.3, color: 0xf4dfb0, tag: 'market-lantern' });
+      modules.hipRoofs.push({ x: centerX, y: lanternBaseY + 0.22, z: centerZ, sx: 0.42, sy: 0.22, sz: 0.42, color: 0xb94e42, tag: 'market-lantern-roof' });
+      for (let directionIndex = 0; directionIndex < DIRECTIONS.length; directionIndex += 1) {
+        const direction = DIRECTIONS[directionIndex];
+        modules.windows.push({
+          x: centerX + direction.x * 0.154,
+          y: lanternBaseY + 0.01,
+          z: centerZ + direction.z * 0.154,
+          sx: 0.1,
+          sy: 0.1,
+          sz: 0.025,
+          ry: directionIndex * Math.PI * 0.5,
+          tag: 'market-lantern-window',
+        });
+      }
+      features.push({ type: 'market-lantern', cell: marketHall.cell, ownerSeedId: marketHall.districtSeedId });
     }
     if (roof.kind === 'home' && roof.cells.length === 1) {
       modules.bodies.push({ x: centerX + CELL_SIZE * 0.24, y: top + roofHeight * 0.75, z: centerZ, sx: 0.13, sy: 0.5, sz: 0.15, color: 0x8a5d49 });
@@ -343,19 +610,55 @@ export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): Vi
     const floorY = ground + wall.floor * BUILDING_FLOOR_HEIGHT;
     const isEntrance = wall.floor === 0 && wall.direction === stack.frontDirection;
     if (isEntrance) {
-      const doorWidth = stack.kind === 'harbor' ? 0.38 : stack.kind === 'market' ? 0.28 : 0.2;
-      modules.wood.push({ x: faceX, y: floorY + 0.23, z: faceZ, sx: doorWidth, sy: 0.46, sz: 0.055, ry: angle, color: 0x73503d });
+      const marketHall = stack.kind === 'market' && stack.landmark;
+      const doorWidth = stack.kind === 'harbor' ? 0.38 : marketHall ? 0.36 : stack.kind === 'market' ? 0.28 : 0.2;
+      modules.wood.push({ x: faceX, y: floorY + 0.23, z: faceZ, sx: doorWidth, sy: 0.46, sz: 0.055, ry: angle, color: 0x73503d, tag: marketHall ? 'market-hall-door' : 'door' });
       if (stack.kind === 'market') {
-        modules.awnings.push({
-          x: faceX + direction.x * 0.11,
-          y: floorY + 0.55,
-          z: faceZ + direction.z * 0.11,
-          sx: CELL_SIZE * 0.76,
-          sy: 0.08,
-          sz: 0.26,
-          ry: angle,
-          color: TOOL_COLORS.market,
-        });
+        const canopyWidth = CELL_SIZE * (marketHall ? 0.9 : 0.76);
+        addStripedCanopy(
+          modules,
+          faceX + direction.x * 0.13,
+          floorY + 0.57,
+          faceZ + direction.z * 0.13,
+          wall.direction,
+          canopyWidth,
+          marketHall ? 0.32 : 0.26,
+          marketHall ? 'market-hall-cloth' : 'shop-cloth',
+        );
+        if (marketHall) {
+          const arcadeX = faceX + direction.x * 0.08;
+          const arcadeZ = faceZ + direction.z * 0.08;
+          for (const side of [-1, 1]) {
+            modules.bodies.push({
+              x: arcadeX + tangent.x * side * CELL_SIZE * 0.39,
+              y: ground + 0.31,
+              z: arcadeZ + tangent.z * side * CELL_SIZE * 0.39,
+              sx: 0.1,
+              sy: 0.62,
+              sz: 0.1,
+              color: 0xf7e3b9,
+              tag: 'market-arcade-column',
+            });
+          }
+          modules.bodies.push({
+            x: arcadeX,
+            y: ground + 0.64,
+            z: arcadeZ,
+            sx: CELL_SIZE * 0.88,
+            sy: 0.12,
+            sz: 0.13,
+            ry: angle,
+            color: 0xf7e3b9,
+            tag: 'market-arcade-beam',
+          });
+          const signSide = hashUnit(stack.cell, stack.districtSeedId, world.worldSeed ^ 0x72c1) < 0.5 ? -1 : 1;
+          const bracketX = faceX + direction.x * 0.16 + tangent.x * signSide * CELL_SIZE * 0.3;
+          const bracketZ = faceZ + direction.z * 0.16 + tangent.z * signSide * CELL_SIZE * 0.3;
+          modules.wood.push({ x: bracketX, y: ground + 0.86, z: bracketZ, sx: 0.04, sy: 0.04, sz: 0.32, ry: angle, color: 0x6f4937, tag: 'market-sign-bracket' });
+          modules.flags.push({ x: faceX + direction.x * 0.32 + tangent.x * signSide * CELL_SIZE * 0.3, y: ground + 0.74, z: faceZ + direction.z * 0.32 + tangent.z * signSide * CELL_SIZE * 0.3, sx: 0.2, sy: 0.22, sz: 0.045, ry: angle, color: 0xb94e42, tag: 'market-sign' });
+          features.push({ type: 'market-arcade', cell: stack.cell, ownerSeedId: stack.districtSeedId });
+          features.push({ type: 'market-sign', cell: stack.cell, ownerSeedId: stack.districtSeedId });
+        }
       }
     }
     const windowCount = stack.kind === 'tower' ? 1 : 2;
@@ -438,6 +741,14 @@ export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): Vi
     }
   }
 
+  const marketSquareSlots = new Map<number, number>();
+  for (const directive of neighborhoods.directives) {
+    if (directive.purpose !== 'square' || directive.districtKind !== 'market') continue;
+    const slot = marketSquareSlots.get(directive.ownerSeedId) ?? 0;
+    if (slot < 2) addMarketSquareProps(modules, features, directive, world, slot);
+    marketSquareSlots.set(directive.ownerSeedId, slot + 1);
+  }
+
   for (const seed of intent.seeds) {
     if (seed.kind !== 'harbor' || seed.landmark === false) continue;
     const position = cellPosition(seed.x, seed.z, world);
@@ -461,19 +772,31 @@ export function compileVisualPlan(world: WorldSnapshot, intent: WorldIntent): Vi
     }
   }
 
-  return { architecture, paths: compilePaths(world, intent), modules };
+  return {
+    architecture,
+    paths: compilePaths(world, intent, neighborhoods, occupiedCells),
+    modules,
+    features,
+    picks: compilePicks(world, intent, architecture, features),
+  };
 }
 
 export function visualPlanHash(plan: VisualPlan): number {
   let hash = 2166136261;
-  const buckets = [plan.paths, ...Object.values(plan.modules)];
+  const buckets = [plan.paths, plan.picks, ...Object.values(plan.modules)];
   for (const bucket of buckets) {
     hash = Math.imul(hash ^ bucket.length, 16777619) >>> 0;
     for (const item of bucket) {
       for (const value of [item.x, item.y, item.z, item.sx, item.sy, item.sz, item.rx ?? 0, item.ry ?? 0, item.rz ?? 0, item.color ?? 0]) {
         hash = Math.imul(hash ^ Math.round(value * 10000), 16777619) >>> 0;
       }
+      for (const character of item.tag ?? '') hash = Math.imul(hash ^ character.charCodeAt(0), 16777619) >>> 0;
     }
   }
+  for (const feature of plan.features) {
+    for (const character of feature.type) hash = Math.imul(hash ^ character.charCodeAt(0), 16777619) >>> 0;
+    hash = Math.imul(hash ^ feature.cell ^ feature.ownerSeedId, 16777619) >>> 0;
+  }
+  for (const pick of plan.picks) hash = Math.imul(hash ^ pick.targetCell, 16777619) >>> 0;
   return hash;
 }

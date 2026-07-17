@@ -16,7 +16,7 @@ import {
   type WorldIntent,
   type WorldSnapshot,
 } from '../world/types';
-import { ROOF_COLORS, TOOL_COLORS, compileVisualPlan, type InstanceSpec } from './visual-plan';
+import { ROOF_COLORS, TOOL_COLORS, compileVisualPlan, type InstanceSpec, type VisualPlan } from './visual-plan';
 
 const ROLE_COLORS: Record<CellRole, number> = {
   [CellRole.Water]: 0x54bfc3,
@@ -124,8 +124,8 @@ export class IslandRenderer {
   private readonly moduleMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true });
   private readonly roofMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, flatShading: true });
   private readonly windowMaterial = new THREE.MeshStandardMaterial({ color: 0x315a62, roughness: 0.35, metalness: 0.05 });
-  private readonly pathMaterial = new THREE.MeshStandardMaterial({ color: 0xe0c58c, roughness: 1 });
-  private readonly woodMaterial = new THREE.MeshStandardMaterial({ color: 0x8e694c, roughness: 1 });
+  private readonly pathMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 });
+  private readonly woodMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 });
   private readonly shadowMaterial = new THREE.MeshBasicMaterial({ color: 0x244e48, transparent: true, opacity: 0.16, depthWrite: false });
   private readonly inspectMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.72, depthWrite: false });
   private readonly pickMaterial = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, colorWrite: false });
@@ -140,6 +140,7 @@ export class IslandRenderer {
   private cursorRing: THREE.Mesh;
   private world?: WorldSnapshot;
   private intent?: WorldIntent;
+  private visualPlan?: VisualPlan;
   private buildingPickCells: Array<{ x: number; z: number }> = [];
   private inspectCells: number[] = [];
   private inspectProgress = 0;
@@ -437,6 +438,7 @@ export class IslandRenderer {
 
   private buildSettlement(world: WorldSnapshot, intent: WorldIntent): void {
     const visualPlan = compileVisualPlan(world, intent);
+    this.visualPlan = visualPlan;
     const modules = visualPlan.modules;
     this.createInstances(this.boxGeometry, this.pathMaterial, visualPlan.paths);
 
@@ -456,28 +458,11 @@ export class IslandRenderer {
   }
 
   private buildPicking(world: WorldSnapshot, intent: WorldIntent): void {
-    const seedByCell = new Map(intent.seeds.map((seed) => [cellIndex(seed.x, seed.z, world.width), seed]));
-    const picks: InstanceSpec[] = [];
-    this.buildingPickCells = [];
-    for (let z = 0; z < world.height; z += 1) {
-      for (let x = 0; x < world.width; x += 1) {
-        const index = cellIndex(x, z, world.width);
-        const seed = seedByCell.get(index);
-        const role = world.roles[index] as CellRole;
-        if (!seed && role !== CellRole.Home && role !== CellRole.Shop && role !== CellRole.Warehouse) continue;
-        const position = this.cellPosition(x, z, world);
-        const height = seed ? stackBodyHeight(seed.kind, seedFloors(seed)) + 0.55 : 1.15;
-        picks.push({
-          x: position.x,
-          y: world.heights[index] + height / 2,
-          z: position.z,
-          sx: CELL_SIZE * 0.94,
-          sy: height,
-          sz: CELL_SIZE * 0.94,
-        });
-        this.buildingPickCells.push({ x, z });
-      }
-    }
+    const picks = (this.visualPlan ?? compileVisualPlan(world, intent)).picks;
+    this.buildingPickCells = picks.map((pick) => ({
+      x: pick.targetCell % world.width,
+      z: Math.floor(pick.targetCell / world.width),
+    }));
     this.buildingPickMesh = this.createInstances(this.boxGeometry, this.pickMaterial, picks);
   }
 
@@ -591,9 +576,11 @@ export class IslandRenderer {
     const generatedKind = roleBuildingKind(this.world.roles[index] as CellRole);
     const displayTool = tool === 'erase' ? tool : existing?.kind ?? generatedKind ?? tool;
     const displayRotation = existing?.rotation ?? rotation;
+    const civicMarket = displayTool === 'market' && (existing ? existing.landmark !== false : generatedKind === undefined);
     let ground = this.world.land[index] ? this.world.heights[index] : 0.16;
-    if (existing) ground += stackBodyHeight(existing.kind, seedFloors(existing)) + 0.18;
-    else if (generatedKind) ground += 0.96;
+    const buildingPick = this.visualPlan?.picks.find((pick) => pick.targetCell === index && pick.tag !== 'market-feature-pick');
+    if (existing) ground += buildingPick?.sy ?? stackBodyHeight(existing.kind, seedFloors(existing)) + 0.18;
+    else if (generatedKind) ground += buildingPick?.sy ?? 0.96;
     this.cursorGroup.position.set(position.x, ground + 0.06, position.z);
     this.cursorGroup.visible = true;
     const color = valid ? (displayTool === 'erase' ? 0xd85f57 : TOOL_COLORS[displayTool]) : 0xc64e4a;
@@ -602,11 +589,11 @@ export class IslandRenderer {
     this.ghostRoofMaterial.color.setHex(valid && displayTool !== 'erase' ? ROOF_COLORS[['home', 'market', 'harbor', 'tower'].indexOf(displayTool)] : 0xc64e4a);
     this.cursorRing.scale.setScalar(valid ? 1 : 0.88);
 
-    const signature = `${displayTool}-${displayRotation}`;
+    const signature = `${displayTool}-${displayRotation}-${civicMarket ? 'landmark' : 'infill'}`;
     if (signature !== this.ghostSignature) {
       this.ghostSignature = signature;
       this.clearGroup(this.ghostModel);
-      if (displayTool !== 'erase') this.buildGhost(displayTool, displayRotation);
+      if (displayTool !== 'erase') this.buildGhost(displayTool, displayRotation, civicMarket);
     }
     this.ghostModel.visible = displayTool !== 'erase';
   }
@@ -615,18 +602,36 @@ export class IslandRenderer {
     this.cursorGroup.visible = false;
   }
 
-  private buildGhost(tool: SeedKind, rotation: number): void {
-    const bodyHeight = tool === 'tower' ? 1.65 : tool === 'market' ? 0.72 : 0.82;
+  private buildGhost(tool: SeedKind, rotation: number, civicMarket: boolean): void {
+    const bodyHeight = tool === 'tower' ? 1.65 : civicMarket ? 0.88 : tool === 'market' ? 0.72 : 0.82;
     const bodyGeometry = tool === 'tower' ? this.towerGeometry : this.boxGeometry;
     const body = new THREE.Mesh(bodyGeometry, this.ghostMaterial);
     body.position.y = bodyHeight / 2;
-    body.scale.set(tool === 'tower' ? CELL_SIZE * 0.64 : CELL_SIZE * 0.76, bodyHeight, tool === 'tower' ? CELL_SIZE * 0.64 : CELL_SIZE * 0.66);
+    body.scale.set(
+      tool === 'tower' ? CELL_SIZE * 0.64 : civicMarket ? CELL_SIZE * 0.9 : CELL_SIZE * 0.76,
+      bodyHeight,
+      tool === 'tower' ? CELL_SIZE * 0.64 : civicMarket ? CELL_SIZE * 0.82 : CELL_SIZE * 0.66,
+    );
     this.ghostModel.add(body);
     const roofGeometry = tool === 'market' || tool === 'tower' ? (tool === 'tower' ? this.towerRoofGeometry : this.hipGeometry) : this.gableGeometry;
     const roof = new THREE.Mesh(roofGeometry, this.ghostRoofMaterial);
     roof.position.y = bodyHeight + 0.22;
-    roof.scale.set(CELL_SIZE * 0.85, 0.44, CELL_SIZE * 0.78);
+    roof.scale.set(
+      civicMarket ? CELL_SIZE * 0.98 : CELL_SIZE * 0.85,
+      civicMarket ? 0.58 : 0.44,
+      civicMarket ? CELL_SIZE * 0.94 : CELL_SIZE * 0.78,
+    );
     this.ghostModel.add(roof);
+    if (civicMarket) {
+      const lantern = new THREE.Mesh(this.boxGeometry, this.ghostMaterial);
+      lantern.position.y = bodyHeight + 0.64;
+      lantern.scale.set(0.28, 0.2, 0.28);
+      this.ghostModel.add(lantern);
+      const lanternRoof = new THREE.Mesh(this.hipGeometry, this.ghostRoofMaterial);
+      lanternRoof.position.y = bodyHeight + 0.83;
+      lanternRoof.scale.set(0.4, 0.2, 0.4);
+      this.ghostModel.add(lanternRoof);
+    }
     this.ghostModel.rotation.y = rotation * Math.PI * 0.5;
   }
 

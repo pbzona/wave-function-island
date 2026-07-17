@@ -350,7 +350,7 @@ function buildMotifs(
   const flagCandidates = new Map<number, number[]>();
   for (let stackIndex = 0; stackIndex < stacks.length; stackIndex += 1) {
     const stack = stacks[stackIndex];
-    if (stack.landmark && (stack.kind === 'tower' || stack.kind === 'market')) {
+    if (stack.landmark && stack.kind === 'tower') {
       const candidates = flagCandidates.get(stack.componentId) ?? [];
       candidates.push(stackIndex);
       flagCandidates.set(stack.componentId, candidates);
@@ -392,8 +392,12 @@ function buildMotifs(
   return motifs;
 }
 
-export function compileArchitecture(world: WorldSnapshot, intent: WorldIntent): ArchitecturePlan {
-  const neighborhoods = planNeighborhoods({
+export function compileArchitecture(
+  world: WorldSnapshot,
+  intent: WorldIntent,
+  neighborhoodPlan?: NeighborhoodPlan,
+): ArchitecturePlan {
+  const neighborhoods = neighborhoodPlan ?? planNeighborhoods({
     width: world.width,
     height: world.height,
     worldSeed: world.worldSeed,
