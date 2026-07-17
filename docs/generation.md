@@ -168,7 +168,7 @@ Each remaining state has a weight calculated from the influence fields. The solv
 
 Fixed cells outside the dirty patch still constrain their neighbors, but they are not allowed to change.
 
-The solver is intentionally permissive. `Open` is a broadly compatible fallback, which makes interactive edits much less likely to reach contradictions. WFC is used only for local infill labeling; it does not generate terrain, building floors, or roofs.
+The solver is intentionally permissive. `Open` is a broadly compatible fallback, which makes interactive edits much less likely to reach contradictions. Building-role influence is deliberately damped so landmarks usually attract about one generated building rather than automatically filling their neighborhood. WFC is used only for local infill labeling; it does not generate terrain, building floors, or roofs.
 
 The implementation is in [`src/world/wfc.ts`](../src/world/wfc.ts).
 

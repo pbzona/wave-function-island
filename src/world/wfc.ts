@@ -6,6 +6,7 @@ const FIRST_ROLE = CellRole.Open;
 const ALL_SETTLEMENT_ROLES = ((1 << ROLE_COUNT) - 1) & ~(1 << CellRole.Water);
 const OPEN_MASK = 1 << CellRole.Open;
 const PATH_MASK = 1 << CellRole.Path;
+const INFILL_BUILDING_WEIGHT = 0.5;
 
 const DIRECTIONS = [
   [1, 0],
@@ -131,9 +132,9 @@ function calculateWeights(index: number, input: SolveSettlementInput, coastal: b
   weights[CellRole.Rock] = 0.2 + rock[index] * 5.5;
   weights[CellRole.Path] = 0.14 + path[index] * 5.8 + civic[index] * 0.6;
   weights[CellRole.Plaza] = 0.015 + civic[index] * 7.5;
-  weights[CellRole.Home] = 0.018 + density[index] * 5.2;
-  weights[CellRole.Shop] = 0.009 + civic[index] * density[index] * 4.8;
-  weights[CellRole.Warehouse] = 0.006 + harbor[index] * 5.5;
+  weights[CellRole.Home] = 0.018 + density[index] * 5.2 * INFILL_BUILDING_WEIGHT;
+  weights[CellRole.Shop] = 0.009 + civic[index] * density[index] * 4.8 * INFILL_BUILDING_WEIGHT;
+  weights[CellRole.Warehouse] = 0.006 + harbor[index] * 5.5 * INFILL_BUILDING_WEIGHT;
   weights[CellRole.Dock] = coastal ? 0.004 + harbor[index] * 7.5 : 0.0001;
   return weights;
 }
