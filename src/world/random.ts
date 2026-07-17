@@ -10,7 +10,7 @@ export function hashCoordinates(x: number, z: number, seed: number): number {
 }
 
 export function hashUnit(x: number, z: number, seed: number): number {
-  return hashCoordinates(x, z, seed) / 0xffffffff;
+  return hashCoordinates(x, z, seed) / 0x100000000;
 }
 
 export function createRandom(seed: number): () => number {

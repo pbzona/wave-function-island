@@ -119,3 +119,10 @@ export function seedFloors(seed: SemanticSeed): number {
 export function isLandmarkSeed(seed: SemanticSeed): boolean {
   return seed.landmark !== false;
 }
+
+export function seedRole(seed: SemanticSeed): CellRole {
+  if (seed.kind === 'market') return isLandmarkSeed(seed) ? CellRole.Plaza : CellRole.Shop;
+  if (seed.kind === 'harbor') return CellRole.Warehouse;
+  if (seed.kind === 'tower') return CellRole.Rock;
+  return CellRole.Home;
+}

@@ -1,7 +1,7 @@
 import { hashCoordinates, hashUnit, valueNoise2D } from './random';
+import { NEIGHBORHOOD_RADII, planNeighborhoods, type NeighborhoodPlan } from './neighborhoods';
 import { solveSettlement, type SettlementInfluences } from './wfc';
 import {
-  CellRole,
   BASE_LAND_HEIGHT,
   GRID_SIZE,
   TERRAIN_LEVEL_HEIGHT,
@@ -573,6 +573,8 @@ function createChangedMask(
   previousIntent: WorldIntent | undefined,
   previousWorld: WorldSnapshot | undefined,
   layers: CandidateLayers,
+  neighborhoods: NeighborhoodPlan,
+  previousNeighborhoods?: NeighborhoodPlan,
 ): Uint8Array {
   const count = GRID_SIZE * GRID_SIZE;
   const changed = new Uint8Array(count);
@@ -592,7 +594,7 @@ function createChangedMask(
   }
 
   for (const seed of changedSeeds) {
-    const radius = SEED_PROFILES[seed.kind].radius + 1.35;
+    const radius = Math.max(SEED_PROFILES[seed.kind].radius, NEIGHBORHOOD_RADII[seed.kind]) + 1.35;
     const minimumX = Math.max(0, Math.floor(seed.x - radius));
     const maximumX = Math.min(GRID_SIZE - 1, Math.ceil(seed.x + radius));
     const minimumZ = Math.max(0, Math.floor(seed.z - radius));
@@ -616,6 +618,20 @@ function createChangedMask(
         const nz = z + dz;
         if (nx >= 0 && nz >= 0 && nx < GRID_SIZE && nz < GRID_SIZE) changed[cellIndex(nx, nz, GRID_SIZE)] = 1;
       }
+    }
+  }
+
+  if (previousNeighborhoods) {
+    for (let index = 0; index < count; index += 1) {
+      const current = neighborhoods.directiveByCell.get(index);
+      const previous = previousNeighborhoods.directiveByCell.get(index);
+      if (
+        current?.ownerSeedId === previous?.ownerSeedId
+        && current?.role === previous?.role
+        && current?.frontageDirection === previous?.frontageDirection
+        && current?.purpose === previous?.purpose
+      ) continue;
+      changed[index] = 1;
     }
   }
 
@@ -807,9 +823,56 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
   }
 
   const layers = { land, terrainLevels, heights, terrain, routeMask, harborAccessMask };
-  const changedMask = createChangedMask(intent, previousIntent, previousWorld, layers);
+  const neighborhoodInput = {
+    width,
+    height,
+    worldSeed: intent.worldSeed,
+    land,
+    terrainLevels,
+    terrain,
+    routeMask,
+    harborAccessMask,
+    seeds: intent.seeds,
+    suppressedInfill: intent.suppressedInfill,
+  };
+  const candidateNeighborhoods = planNeighborhoods(neighborhoodInput);
+  let previousNeighborhoods: NeighborhoodPlan | undefined;
+  if (previousWorld && previousIntent && canReusePrevious(intent, previousWorld, previousIntent)) {
+    previousNeighborhoods = planNeighborhoods({
+      width: previousWorld.width,
+      height: previousWorld.height,
+      worldSeed: previousWorld.worldSeed,
+      land: previousWorld.land,
+      terrainLevels: previousWorld.terrainLevels,
+      terrain: previousWorld.terrain,
+      routeMask: previousWorld.routeMask,
+      harborAccessMask: previousWorld.harborAccessMask,
+      seeds: previousIntent.seeds,
+      suppressedInfill: previousIntent.suppressedInfill,
+    });
+  }
+  const changedMask = createChangedMask(
+    intent,
+    previousIntent,
+    previousWorld,
+    layers,
+    candidateNeighborhoods,
+    previousNeighborhoods,
+  );
   const reusePrevious = canReusePrevious(intent, previousWorld, previousIntent);
   if (reusePrevious) freezeUnchangedLayers(changedMask, previousWorld, layers);
+  const neighborhoods = planNeighborhoods({
+    width,
+    height,
+    worldSeed: intent.worldSeed,
+    land,
+    terrainLevels,
+    terrain,
+    routeMask,
+    harborAccessMask,
+    seeds: intent.seeds,
+    suppressedInfill: intent.suppressedInfill,
+  });
   const settlement = solveSettlement({
     width,
     height,
@@ -820,30 +883,11 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
     routeMask,
     seeds: intent.seeds,
     influences,
+    neighborhoods,
     suppressedInfill: intent.suppressedInfill,
     mutableMask: changedMask,
     fixedRoles: reusePrevious ? previousWorld.roles : undefined,
   });
-
-  for (const seed of intent.seeds) {
-    const index = cellIndex(seed.x, seed.z, width);
-    let role = CellRole.Home;
-    if (seed.kind === 'market') role = CellRole.Plaza;
-    else if (seed.kind === 'harbor') role = CellRole.Warehouse;
-    else if (seed.kind === 'tower') role = CellRole.Rock;
-    settlement.roles[index] = role;
-    const traceIndex = settlement.collapseOrder[index];
-    if (traceIndex >= 0) {
-      settlement.trace[traceIndex] = {
-        cell: index,
-        state: role,
-        candidateMask: 1 << role,
-        domainSize: 1,
-        entropy: 0,
-        forced: true,
-      };
-    }
-  }
 
   return {
     width,
