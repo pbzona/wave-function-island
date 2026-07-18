@@ -7,7 +7,17 @@ function architectureFor(seeds: SemanticSeed[]) {
   const intent: WorldIntent = { worldSeed: 9917, seeds, suppressedInfill: [] };
   const world = generateWorld(intent);
   world.roles.fill(CellRole.Open);
-  for (const seed of seeds) world.roles[cellIndex(seed.x, seed.z, world.width)] = CellRole.Home;
+  world.routeMask.fill(0);
+  for (const seed of seeds) {
+    world.roles[cellIndex(seed.x, seed.z, world.width)] = CellRole.Home;
+    for (let dz = -1; dz <= 1; dz += 1) {
+      for (let dx = -1; dx <= 1; dx += 1) {
+        const cell = cellIndex(seed.x + dx, seed.z + dz, world.width);
+        world.land[cell] = 1;
+        world.terrainLevels[cell] = 0;
+      }
+    }
+  }
   return compileArchitecture(world, intent);
 }
 

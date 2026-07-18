@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { generateWorld, worldHash } from './generator';
+import { generateWorld, hasNarrowTerrainPassage, worldHash } from './generator';
 import {
   BASE_LAND_HEIGHT,
   CellRole,
@@ -77,7 +77,7 @@ const intent: WorldIntent = {
 
 describe('generateWorld', () => {
   it('generates multiple compact deterministic terrain pieces', () => {
-    for (let sample = 0; sample < 16; sample += 1) {
+    for (let sample = 0; sample < 32; sample += 1) {
       const world = generateWorld({ worldSeed: 31000 + sample, seeds: [] });
       const raised = [...world.terrainLevels.keys()].filter((index) => world.land[index] && world.terrainLevels[index] >= 1);
       const upperTier = raised.filter((index) => world.terrainLevels[index] >= 2);
@@ -85,6 +85,7 @@ describe('generateWorld', () => {
       expect(raised.length).toBeLessThanOrEqual(20);
       expect(connectedComponentCount(raised, world.width)).toBeGreaterThanOrEqual(2);
       expect(connectedComponentCount([...world.terrainLevels.keys()].filter((index) => world.terrainLevels[index] >= 1), world.width)).toBeGreaterThanOrEqual(6);
+      expect(hasNarrowTerrainPassage(world.terrainLevels, world.width, world.height)).toBe(false);
       expect(upperTier.every((index) => world.terrainLevels[index] === 2)).toBe(true);
       for (const index of raised) {
         expect(world.land[index]).toBe(1);
@@ -97,6 +98,24 @@ describe('generateWorld', () => {
         }
       }
     }
+  });
+
+  it('detects cardinal corridors and diagonal cliff pinches', () => {
+    const width = 7;
+    const cardinal = new Uint8Array(width * width);
+    cardinal[cellIndex(2, 3, width)] = 1;
+    cardinal[cellIndex(4, 3, width)] = 1;
+    expect(hasNarrowTerrainPassage(cardinal, width, width)).toBe(true);
+
+    const diagonal = new Uint8Array(width * width);
+    diagonal[cellIndex(2, 2, width)] = 1;
+    diagonal[cellIndex(3, 3, width)] = 1;
+    expect(hasNarrowTerrainPassage(diagonal, width, width)).toBe(true);
+
+    const open = new Uint8Array(width * width);
+    open[cellIndex(2, 2, width)] = 1;
+    open[cellIndex(3, 2, width)] = 1;
+    expect(hasNarrowTerrainPassage(open, width, width)).toBe(false);
   });
 
   it('is deterministic for the same intent', () => {
@@ -177,6 +196,7 @@ describe('generateWorld', () => {
     };
     const before = generateWorld(beforeIntent);
     const after = generateWorld(afterIntent, before, beforeIntent);
+    expect(hasNarrowTerrainPassage(after.terrainLevels, after.width, after.height)).toBe(false);
     let changedCells = 0;
 
     for (let index = 0; index < after.changedMask.length; index += 1) {
@@ -348,6 +368,7 @@ describe('generateWorld', () => {
         return { id: index + 1, kind: kinds[(index + sample) % kinds.length], x, z, rotation: (index + sample) % 4 };
       });
       const world = generateWorld({ worldSeed: 9000 + sample, seeds });
+      expect(hasNarrowTerrainPassage(world.terrainLevels, world.width, world.height)).toBe(false);
 
       for (let index = 0; index < world.land.length; index += 1) {
         if (world.routeMask[index]) expect(world.land[index]).toBe(1);

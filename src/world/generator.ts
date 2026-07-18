@@ -63,6 +63,45 @@ function smoothFalloff(distance: number, radius: number): number {
   return value * value * (3 - 2 * value);
 }
 
+function raisedCellsCreateNarrowPassage(raisedCells: ReadonlySet<number>, width: number, height: number): boolean {
+  const raisedAt = (x: number, z: number): boolean => (
+    x >= 0 && z >= 0 && x < width && z < height && raisedCells.has(cellIndex(x, z, width))
+  );
+  for (let z = 1; z < height - 1; z += 1) {
+    for (let x = 1; x < width - 1; x += 1) {
+      if (raisedAt(x, z)) continue;
+      if ((raisedAt(x - 1, z) && raisedAt(x + 1, z)) || (raisedAt(x, z - 1) && raisedAt(x, z + 1))) {
+        return true;
+      }
+    }
+  }
+  for (let z = 0; z < height - 1; z += 1) {
+    for (let x = 0; x < width - 1; x += 1) {
+      const northWest = raisedAt(x, z);
+      const northEast = raisedAt(x + 1, z);
+      const southWest = raisedAt(x, z + 1);
+      const southEast = raisedAt(x + 1, z + 1);
+      if ((northWest && southEast && !northEast && !southWest) || (northEast && southWest && !northWest && !southEast)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function hasNarrowTerrainPassage(
+  terrainLevels: Uint8Array,
+  width: number,
+  height: number,
+  minimumLevel = 1,
+): boolean {
+  const raisedCells = new Set<number>();
+  for (let index = 0; index < terrainLevels.length; index += 1) {
+    if (terrainLevels[index] >= minimumLevel) raisedCells.add(index);
+  }
+  return raisedCellsCreateNarrowPassage(raisedCells, width, height);
+}
+
 function groundRemainsConnected(baseLand: Uint8Array, raisedCells: Set<number>, width: number, height: number): boolean {
   let start = -1;
   let groundCount = 0;
@@ -168,7 +207,11 @@ function generateTerrainLevels(
       const targetSize = 3 + Math.floor(hashUnit(worldSeed, feature, 0xa731) * 4);
       const candidate = growCluster(anchor, baseCandidates, targetSize, feature * 101);
       const combined = new Set([...occupied, ...candidate]);
-      if (candidate.size >= 3 && groundRemainsConnected(baseLand, combined, width, height)) {
+      if (
+        candidate.size >= 3
+        && groundRemainsConnected(baseLand, combined, width, height)
+        && !raisedCellsCreateNarrowPassage(combined, width, height)
+      ) {
         accepted = candidate;
         break;
       }
@@ -191,13 +234,19 @@ function generateTerrainLevels(
       .filter((index) => !isNearOccupied(index))
       .sort((a, b) => hashCoordinates(a, worldSeed ^ feature * 6151, 0xb159)
         - hashCoordinates(b, worldSeed ^ feature * 6151, 0xb159));
-    const anchor = anchors[0];
-    if (anchor === undefined) break;
-    const targetSize = 3 + Math.floor(hashUnit(worldSeed, feature, 0xf31d) * 5);
-    const cluster = growCluster(anchor, latentCandidates, targetSize, 0x7000 + feature * 131);
-    if (cluster.size < 3) continue;
-    clusters.push(cluster);
-    for (const index of cluster) occupied.add(index);
+    let accepted: Set<number> | undefined;
+    for (const anchor of anchors) {
+      const targetSize = 3 + Math.floor(hashUnit(worldSeed, feature, 0xf31d) * 5);
+      const candidate = growCluster(anchor, latentCandidates, targetSize, 0x7000 + feature * 131);
+      const combined = new Set([...occupied, ...candidate]);
+      if (candidate.size >= 3 && !raisedCellsCreateNarrowPassage(combined, width, height)) {
+        accepted = candidate;
+        break;
+      }
+    }
+    if (!accepted) continue;
+    clusters.push(accepted);
+    for (const index of accepted) occupied.add(index);
   }
 
   for (let clusterIndex = 0; clusterIndex < clusters.length; clusterIndex += 1) {
