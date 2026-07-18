@@ -7,10 +7,11 @@ world seed + building intent
         -> island footprint and stacked terrain
         -> semantic influence fields
         -> harbor and route invariants
+        -> landmark neighborhood plan
         -> local settlement-role collapse
         -> resolved building stacks
         -> walls, roofs, and architectural motifs
-        -> instanced Three.js geometry
+        -> pure visual plan and instanced Three.js geometry
 ```
 
 This separation is important. Wave function collapse is useful for choosing compatible local roles, but it is not a good tool for guaranteeing an island's global shape, preserving a harbor route, or constructing a coherent multi-cell roof.
@@ -71,15 +72,15 @@ Every world contains several raised natural features derived from its seed. Two 
 The terrain-piece algorithm:
 
 1. Finds starting-island cells away from the center with enough neighboring land.
-2. Grows two separated, cardinally connected clusters and rejects shapes that disconnect the remaining level-zero ground.
+2. Grows two separated, cardinally connected clusters and rejects shapes that disconnect or pinch the remaining level-zero ground.
 3. Selects six additional separated anchors in a wider ring around the island.
-4. Grows each latent cluster to three through seven cells using coordinate-hashed frontier choices.
+4. Grows each latent cluster to three through seven cells using coordinate-hashed frontier choices, rejecting one-cell corridors and diagonal pinch points between cliffs.
 5. Assigns every cluster terrain level 1.
 6. On some clusters, grows a smaller connected level-2 top inside the level-1 footprint.
 
 One terrain level is exactly one horizontal grid cell high. A cell at level 2 therefore represents two stacked terrain blocks, not an arbitrary floating height.
 
-Raised cells are currently natural terrain. Buildings, generated infill, and paths are restricted to level 0. A one-cell clearance rule also prevents buildings from touching a cliff face. Raised cells may resolve to open ground, trees, or rocks.
+Raised cells are currently natural terrain. Buildings, generated infill, and paths remain on level 0, but buildings may sit directly beside a visible cliff. Cliff-backed architecture suppresses obstructed facade modules, chooses an accessible frontage, insets its body and roof, and adds a retaining course. Raised cells may resolve to open ground, trees, or rocks.
 
 The terrain renderer emits top faces for every revealed cell but emits vertical faces only when a neighbor is lower. Equal-height contiguous cells therefore read as one piece. Tall sides are split into one band per grid level.
 
@@ -144,9 +145,11 @@ Candidate land is also merged with previously revealed land before these masks a
 
 Floor-only edits bypass world generation entirely and reuse the same snapshot.
 
-## 7. Settlement Role Collapse
+## 7. Neighborhood Planning and Settlement Collapse
 
-The current infill planner is a small weighted, tiled wave function collapse implementation. It chooses semantic roles such as:
+Before collapse, a deterministic neighborhood planner assigns nearby cells to landmark districts. Each Home, Market, and Harbor can claim at most one frontage-aware building slot; Markets also claim up to two square cells. Towers instead organize rocks and greenery. Buildings are not sampled as ambient filler outside those plans.
+
+A small weighted, tiled wave function collapse implementation then chooses compatible semantic roles such as:
 
 - Open ground
 - Garden or trees
@@ -157,7 +160,7 @@ The current infill planner is a small weighted, tiled wave function collapse imp
 - Warehouse
 - Dock
 
-Each mutable cell starts with a bit mask of possible roles. Physical facts remove impossible states: docks require a coast, raised terrain excludes buildings, routes force paths, and user-controlled stacks reserve their cells.
+Each mutable cell starts with a bit mask of possible roles. Physical facts remove impossible states: docks require a coast, raised terrain excludes buildings, routes force paths or planned market squares, and user-controlled stacks reserve their real semantic roles.
 
 Each remaining state has a weight calculated from the influence fields. The solver repeatedly:
 
@@ -168,7 +171,7 @@ Each remaining state has a weight calculated from the influence fields. The solv
 
 Fixed cells outside the dirty patch still constrain their neighbors, but they are not allowed to change.
 
-The solver is intentionally permissive. `Open` is a broadly compatible fallback, which makes interactive edits much less likely to reach contradictions. Building-role influence is deliberately damped so landmarks usually attract about one generated building rather than automatically filling their neighborhood. WFC is used only for local infill labeling; it does not generate terrain, building floors, or roofs.
+The solver is intentionally permissive. `Open` is a broadly compatible fallback, which makes interactive edits much less likely to reach contradictions. Planned directives are protected while surrounding natural and civic roles remain flexible. WFC is used only for local labeling; it does not generate terrain, building floors, or roofs.
 
 The implementation is in [`src/world/wfc.ts`](../src/world/wfc.ts).
 
@@ -199,7 +202,7 @@ For every floor and cardinal edge, the compiler checks the neighboring stack. If
 
 This is why a two-floor house next to a one-floor market produces a continuous ground-floor mass with one exposed upper story instead of two overlapping standalone houses.
 
-All cells in a component share a stable wall palette. Building type remains visible through roof families, entrances, awnings, loading doors, narrow tower windows, and other facade details.
+Buildings draw from coherent district palettes while stable cell hashes provide controlled variation. Building type remains visible through roof families, civic arcades, striped shop cloth, loading doors, tower galleries, and other facade details.
 
 ## 10. Roof Decomposition
 
@@ -214,7 +217,7 @@ Each orthogonal roof group is partitioned into rectangles:
 3. Choose the largest area, with deterministic tie-breaking.
 4. Claim those cells and repeat.
 
-Long rectangles receive gables along their long axis. Only standalone market cells use hipped roofs; combined markets use aligned gable sections so irregular footprints do not become overlapping pyramids. Every roof is constrained to slightly inside the exact cells it owns, which prevents eaves from crossing into taller walls, neighboring roof sections, or cliffs. Irregular L- and T-shaped footprints naturally become several touching roof sections.
+Long rectangles receive gables along their long axis. Landmark Markets retain an independent civic hip roof and lantern even when attached, while generated Shops can compose with nearby merchant fabric. Every roof is constrained to slightly inside the exact cells it owns, which prevents eaves from crossing into taller walls, neighboring roof sections, or cliffs. Irregular L- and T-shaped footprints naturally become several touching roof sections.
 
 Gable dimensions are expressed in world axes first, then swapped into local geometry axes before a quarter-turn. This detail matters because Three.js applies non-uniform scale before rotation; rotating an already elongated mesh would otherwise make a long roof extend perpendicular to its building. Bridge roofs use the same transform and terminate inside the gap between their two supporting facades.
 
@@ -227,23 +230,24 @@ The pure compiler and its tests are in [`src/world/architecture.ts`](../src/worl
 A final deterministic motif pass adds details only when their structural preconditions are present:
 
 - Upper exposed home and market walls may receive a balcony.
-- A connected structure containing landmark markets or towers receives at most one flag, with towers taking priority.
-- Empty cells enclosed by buildings on at least three sides become planted courtyards.
+- Tower landmarks receive one animated pennant; Markets use a lantern and hanging sign instead.
+- Empty cells enclosed by buildings on at least three sides become planted, furnished courtyards.
 - Two buildings at least two floors tall may bridge across a one-cell path or plaza.
-- Landmark harbors receive piers and pilings.
+- Compatible low buildings may form a walk-through arch across a one-cell path.
+- Landmark harbors receive piers, pilings, and a working hoist.
 
 These are derived decorations. They never mutate world intent or feed back into terrain generation.
 
 ## 12. Rendering
 
-The renderer does not create one Three.js object per cell. It compiles module transforms into `InstancedMesh` batches for:
+The pure visual compiler does not create one Three.js object per cell. It derives stable module transforms and owner-aware picking volumes, which the renderer uploads into `InstancedMesh` batches for:
 
 - Building bodies
 - Roof families
 - Windows and doors
 - Awnings, balconies, and bridges
 - Trees and rocks
-- Docks and flags
+- Docks, signs, cloth, smoke, and contextual props
 
 Terrain is one generated `BufferGeometry`, and water is one lightweight shader mesh.
 
@@ -259,8 +263,8 @@ When a ground-floor landmark edit needs generation, the main thread sends both t
 
 The automated tests assert that:
 
-- Multiple raised terrain pieces are deterministic, contiguous, separated, supported, and unbuildable.
-- Generated buildings and user placement maintain one cell of cliff clearance.
+- Multiple raised terrain pieces are deterministic, contiguous, separated, supported, unbuildable, and free of one-cell passages or diagonal pinches.
+- Buildings remain on level ground but may compose safely against cliff faces.
 - Revealed land and cliffs remain after landmark deletion.
 - Routes never cross raised terrain or water.
 - Every harbor retains ocean access.
@@ -271,16 +275,19 @@ The automated tests assert that:
 - Shared walls are omitted.
 - Taller neighbors expose only unmatched upper walls.
 - Roof rectangles cover every stack top exactly once.
-- Connected structures emit at most one landmark flag.
-- Bridge and courtyard motifs require the expected geometry.
+- Landmark neighborhood plans bound generated buildings and preserve route-facing frontage.
+- Markets emit civic halls, arcades, lanterns, bounded square props, and owner-aware pick volumes.
+- Bridge, arch, courtyard, retaining, and environmental motifs require the expected geometry.
 
 ## Code Map
 
 - [`src/world/generator.ts`](../src/world/generator.ts): terrain, influence, routes, harbor repair, dirty masks
+- [`src/world/neighborhoods.ts`](../src/world/neighborhoods.ts): district ownership, frontage, and bounded infill directives
 - [`src/world/wfc.ts`](../src/world/wfc.ts): local settlement-role collapse
 - [`src/world/architecture.ts`](../src/world/architecture.ts): stacks, components, facades, roofs, motifs
 - [`src/world/random.ts`](../src/world/random.ts): deterministic hash-based randomness
-- [`src/render/IslandRenderer.ts`](../src/render/IslandRenderer.ts): terrain mesh and instanced visual modules
+- [`src/render/visual-plan.ts`](../src/render/visual-plan.ts): deterministic art direction, props, and picking specs
+- [`src/render/IslandRenderer.ts`](../src/render/IslandRenderer.ts): terrain mesh, instanced modules, and ambient motion
 - [`src/main.ts`](../src/main.ts): controls, commands, history, worker requests
 
 The eye inspector currently replays the WFC stage. A future version can expose the rest of this pipeline as selectable overlays: terrain levels, influence fields, dirty masks, harbor routes, connected structures, and roof rectangles.
