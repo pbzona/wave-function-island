@@ -1,6 +1,6 @@
 import { hashUnit } from './random';
 import type { NeighborhoodPlan } from './neighborhoods';
-import { CellRole, TerrainType, isLandmarkSeed, seedRole, type SemanticSeed, type WfcTraceEvent } from './types';
+import { CellRole, TerrainType, seedRole, type SemanticSeed, type WfcTraceEvent } from './types';
 
 const ROLE_COUNT = CellRole.Dock + 1;
 const FIRST_ROLE = CellRole.Open;
@@ -8,6 +8,7 @@ const ALL_SETTLEMENT_ROLES = ((1 << ROLE_COUNT) - 1) & ~(1 << CellRole.Water);
 const OPEN_MASK = 1 << CellRole.Open;
 const PATH_MASK = 1 << CellRole.Path;
 const BUILDING_MASK = (1 << CellRole.Home) | (1 << CellRole.Shop) | (1 << CellRole.Warehouse);
+const DOCK_MASK = 1 << CellRole.Dock;
 
 const DIRECTIONS = [
   [1, 0],
@@ -36,7 +37,6 @@ export interface SolveSettlementInput {
   seeds: SemanticSeed[];
   influences: SettlementInfluences;
   neighborhoods?: NeighborhoodPlan;
-  suppressedInfill?: number[];
   mutableMask?: Uint8Array;
   fixedRoles?: Uint8Array;
 }
@@ -156,15 +156,14 @@ function chooseWeighted(mask: number, weights: Float32Array, random: () => numbe
 function semanticMaskForCell(x: number, z: number, seeds: readonly SemanticSeed[]): number {
   let semanticMask = ALL_SETTLEMENT_ROLES;
   for (const seed of seeds) {
-    if (!isLandmarkSeed(seed)) continue;
     const distance = Math.hypot(x - seed.x, z - seed.z);
     if (distance > 1.55 || distance < 0.1) continue;
     if (seed.kind === 'home') {
-      semanticMask &= roleBit(CellRole.Open) | roleBit(CellRole.Garden) | roleBit(CellRole.Path) | roleBit(CellRole.Home);
+      semanticMask &= roleBit(CellRole.Open) | roleBit(CellRole.Garden) | roleBit(CellRole.Path);
     } else if (seed.kind === 'market') {
-      semanticMask &= roleBit(CellRole.Open) | roleBit(CellRole.Path) | roleBit(CellRole.Plaza) | roleBit(CellRole.Shop);
+      semanticMask &= roleBit(CellRole.Open) | roleBit(CellRole.Path) | roleBit(CellRole.Plaza);
     } else if (seed.kind === 'harbor') {
-      semanticMask &= roleBit(CellRole.Open) | roleBit(CellRole.Path) | roleBit(CellRole.Warehouse) | roleBit(CellRole.Dock);
+      semanticMask &= roleBit(CellRole.Open) | roleBit(CellRole.Path) | roleBit(CellRole.Dock);
     } else {
       semanticMask &= roleBit(CellRole.Open) | roleBit(CellRole.Path) | roleBit(CellRole.Rock) | roleBit(CellRole.Trees);
     }
@@ -182,7 +181,6 @@ export function solveSettlement(input: SolveSettlementInput): SolveSettlementOut
   const seedByCell = new Map(input.seeds.map((seed) => [seed.z * input.width + seed.x, seed]));
   const seedCells = new Set(seedByCell.keys());
   const directiveCells = new Set(input.neighborhoods?.directives.map((directive) => directive.cell) ?? []);
-  const suppressedInfill = new Set(input.suppressedInfill ?? []);
   const trace: WfcTraceEvent[] = [];
   const isMutable = (index: number): boolean => !input.mutableMask || input.mutableMask[index] !== 0;
 
@@ -206,14 +204,16 @@ export function solveSettlement(input: SolveSettlementInput): SolveSettlementOut
       domain &= ~roleBit(CellRole.Garden);
     }
     if (input.terrainLevels[index] === 0 && !directive) domain &= semanticMaskForCell(x, z, input.seeds);
-    if (!directive) domain &= ~BUILDING_MASK;
     if (input.routeMask[index] && !seedCells.has(index) && directive?.role !== CellRole.Plaza) domain = PATH_MASK;
     if (directive && !seedCells.has(index)) domain &= roleBit(directive.role);
-    if (suppressedInfill.has(index)) domain = OPEN_MASK;
     if (seed) domain = roleBit(seedRole(seed));
     if (!isMutable(index) && input.fixedRoles) {
       const fixedRole = input.fixedRoles[index] as CellRole;
       domain = fixedRole >= FIRST_ROLE && fixedRole < ROLE_COUNT ? roleBit(fixedRole) : OPEN_MASK;
+    }
+    if (!seed) {
+      domain &= ~BUILDING_MASK;
+      if (directive?.role !== CellRole.Dock) domain &= ~DOCK_MASK;
     }
     domains[index] = domain || OPEN_MASK;
     weightsByCell[index] = calculateWeights(index, input, coastal);

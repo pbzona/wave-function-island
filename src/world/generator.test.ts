@@ -122,15 +122,47 @@ describe('generateWorld', () => {
     expect(worldHash(generateWorld(intent))).toBe(worldHash(generateWorld(intent)));
   });
 
-  it('keeps planned buildings on level ground', () => {
-    let generatedBuildings = 0;
+  it('never rerolls terrain levels during incremental edits', () => {
+    for (let sample = 0; sample < 12; sample += 1) {
+      const emptyIntent: WorldIntent = { worldSeed: 73000 + sample, seeds: [] };
+      const before = generateWorld(emptyIntent);
+      let harbor: { x: number; z: number; rotation: number } | undefined;
+      for (let z = 2; z < before.height - 2 && !harbor; z += 1) {
+        for (let x = 2; x < before.width - 2 && !harbor; x += 1) {
+          const cell = cellIndex(x, z, before.width);
+          if (!before.land[cell] || before.terrainLevels[cell] > 0) continue;
+          for (let rotation = 0; rotation < DIRECTIONS.length; rotation += 1) {
+            const direction = DIRECTIONS[rotation];
+            const front = cellIndex(x + direction.x, z + direction.z, before.width);
+            if (!before.land[front] && before.terrainLevels[front] === 0) {
+              harbor = { x, z, rotation };
+              break;
+            }
+          }
+        }
+      }
+      expect(harbor).toBeDefined();
+      if (!harbor) continue;
+      const harborIntent: WorldIntent = {
+        worldSeed: emptyIntent.worldSeed,
+        seeds: [{ id: 1, kind: 'harbor', ...harbor }],
+      };
+      const withHarbor = generateWorld(harborIntent, before, emptyIntent);
+      const removed = generateWorld(emptyIntent, withHarbor, harborIntent);
+      expect(withHarbor.terrainLevels).toEqual(before.terrainLevels);
+      expect(removed.terrainLevels).toEqual(before.terrainLevels);
+      expect(harborHasOceanAccess(withHarbor, harbor.x, harbor.z, harbor.rotation)).toBe(true);
+    }
+  });
+
+  it('never resolves building roles away from player seeds', () => {
     for (let sample = 0; sample < 12; sample += 1) {
       const world = generateWorld({
         worldSeed: 62000 + sample,
         seeds: [
-          { id: 1, kind: 'home', x: 23, z: 20, rotation: 3, landmark: true },
-          { id: 2, kind: 'market', x: 18, z: 22, rotation: 0, landmark: true },
-          { id: 3, kind: 'harbor', x: 20, z: 26, rotation: 0, landmark: true },
+          { id: 1, kind: 'home', x: 23, z: 20, rotation: 3 },
+          { id: 2, kind: 'market', x: 18, z: 22, rotation: 0 },
+          { id: 3, kind: 'harbor', x: 20, z: 26, rotation: 0 },
         ],
       });
       const seedCells = new Set([
@@ -139,15 +171,14 @@ describe('generateWorld', () => {
         cellIndex(20, 26, world.width),
       ]);
       for (let index = 0; index < world.roles.length; index += 1) {
-        if (seedCells.has(index) || ![CellRole.Home, CellRole.Shop, CellRole.Warehouse].includes(world.roles[index] as CellRole)) continue;
-        generatedBuildings += 1;
-        expect(world.terrainLevels[index]).toBe(0);
+        if (!seedCells.has(index)) {
+          expect([CellRole.Home, CellRole.Shop, CellRole.Warehouse]).not.toContain(world.roles[index]);
+        }
       }
     }
-    expect(generatedBuildings).toBeGreaterThan(12);
   });
 
-  it('keeps every semantic seed on land with its landmark role', () => {
+  it('keeps every semantic seed on land with its building role', () => {
     const world = generateWorld(intent);
     const expectedRoles = [CellRole.Home, CellRole.Plaza, CellRole.Warehouse, CellRole.Rock];
     intent.seeds.forEach((seed, index) => {
@@ -245,10 +276,10 @@ describe('generateWorld', () => {
     expect(restored.harborAccessMask).toEqual(before.harborAccessMask);
   });
 
-  it('keeps a newly revealed latent cliff after its landmark is deleted', () => {
+  it('keeps a newly revealed latent cliff after its building is deleted', () => {
     let verified = false;
     for (let sample = 0; sample < 20 && !verified; sample += 1) {
-      const emptyIntent: WorldIntent = { worldSeed: 54000 + sample, seeds: [], suppressedInfill: [] };
+      const emptyIntent: WorldIntent = { worldSeed: 54000 + sample, seeds: [] };
       const before = generateWorld(emptyIntent);
       for (let cliff = 0; cliff < before.land.length && !verified; cliff += 1) {
         if (before.land[cliff] || before.terrainLevels[cliff] === 0) continue;
@@ -263,8 +294,7 @@ describe('generateWorld', () => {
             if (before.terrainLevels[placement] > 0) continue;
             const withHome: WorldIntent = {
               worldSeed: emptyIntent.worldSeed,
-              seeds: [{ id: 1, kind: 'home', x, z, rotation: 0, floors: 1, landmark: true }],
-              suppressedInfill: [],
+              seeds: [{ id: 1, kind: 'home', x, z, rotation: 0, floors: 1 }],
             };
             const revealed = generateWorld(withHome, before, emptyIntent);
             if (!revealed.land[cliff]) continue;
@@ -282,8 +312,7 @@ describe('generateWorld', () => {
   it('treats floor changes as architecture-only edits', () => {
     const oneFloor: WorldIntent = {
       worldSeed: 6541,
-      seeds: [{ id: 1, kind: 'home', x: 20, z: 20, rotation: 0, floors: 1, landmark: true }],
-      suppressedInfill: [],
+      seeds: [{ id: 1, kind: 'home', x: 20, z: 20, rotation: 0, floors: 1 }],
     };
     const fourFloors: WorldIntent = {
       ...oneFloor,
@@ -297,22 +326,6 @@ describe('generateWorld', () => {
     expect(after.heights).toEqual(before.heights);
     expect(after.terrain).toEqual(before.terrain);
     expect(after.roles).toEqual(before.roles);
-    expect(after.routeMask).toEqual(before.routeMask);
-    expect(after.harborAccessMask).toEqual(before.harborAccessMask);
-  });
-
-  it('keeps promoted infill from emitting landmark influence', () => {
-    const empty: WorldIntent = { worldSeed: 7762, seeds: [], suppressedInfill: [] };
-    const promoted: WorldIntent = {
-      worldSeed: empty.worldSeed,
-      seeds: [{ id: 1, kind: 'harbor', x: 20, z: 20, rotation: 1, floors: 2, landmark: false }],
-      suppressedInfill: [],
-    };
-    const before = generateWorld(empty);
-    const after = generateWorld(promoted, before, empty);
-
-    expect(after.land).toEqual(before.land);
-    expect(after.terrainLevels).toEqual(before.terrainLevels);
     expect(after.routeMask).toEqual(before.routeMask);
     expect(after.harborAccessMask).toEqual(before.harborAccessMask);
   });
@@ -333,7 +346,7 @@ describe('generateWorld', () => {
     expect(world.harborAccessMask.some((value) => value === 1)).toBe(true);
   });
 
-  it('gives each landmark a distinct neighborhood signature', () => {
+  it('gives each building type a distinct neighborhood signature', () => {
     const world = generateWorld(intent);
     const countNearby = (x: number, z: number, roles: CellRole[]): number => {
       let count = 0;
@@ -347,13 +360,13 @@ describe('generateWorld', () => {
       return count;
     };
 
-    expect(countNearby(24, 20, [CellRole.Home, CellRole.Garden])).toBeGreaterThan(1);
-    expect(countNearby(18, 22, [CellRole.Plaza, CellRole.Shop])).toBeGreaterThan(1);
-    expect(countNearby(20, 26, [CellRole.Dock, CellRole.Warehouse])).toBeGreaterThan(0);
+    expect(countNearby(24, 20, [CellRole.Garden])).toBeGreaterThan(0);
+    expect(countNearby(18, 22, [CellRole.Plaza])).toBeGreaterThan(0);
+    expect(countNearby(20, 26, [CellRole.Dock])).toBeGreaterThan(0);
     expect(countNearby(16, 18, [CellRole.Rock, CellRole.Trees])).toBeGreaterThan(1);
   });
 
-  it('preserves core invariants across varied landmark mixes', () => {
+  it('preserves core invariants across varied building mixes', () => {
     const kinds = ['home', 'market', 'harbor', 'tower'] as const;
     for (let sample = 0; sample < 12; sample += 1) {
       const occupied = new Set<string>();

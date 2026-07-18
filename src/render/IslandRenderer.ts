@@ -1,16 +1,19 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { groupBuildings } from '../world/building-clusters';
 import { hashUnit } from '../world/random';
 import {
   BASE_LAND_HEIGHT,
   CELL_SIZE,
   CellRole,
+  GRID_SIZE,
   ROLE_LABELS,
   TerrainType,
   TERRAIN_LEVEL_HEIGHT,
   cellIndex,
   seedFloors,
   type SeedKind,
+  type SemanticSeed,
   type ToolKind,
   type WfcTraceEvent,
   type WorldIntent,
@@ -76,13 +79,6 @@ function createHipGeometry(): THREE.ConeGeometry {
 function stackBodyHeight(kind: SeedKind, floors: number): number {
   if (kind === 'tower') return 1.18 + (floors - 1) * 0.68;
   return floors * 0.72 + (kind === 'home' ? 0.16 : 0.06);
-}
-
-function roleBuildingKind(role: CellRole): SeedKind | undefined {
-  if (role === CellRole.Home) return 'home';
-  if (role === CellRole.Shop) return 'market';
-  if (role === CellRole.Warehouse) return 'harbor';
-  return undefined;
 }
 
 export class IslandRenderer {
@@ -155,6 +151,11 @@ export class IslandRenderer {
   private revealStartedAt = 0;
   private ghostSignature = '';
   private animationFrame = 0;
+  private lastFrameTime = 0;
+  private readonly panKeys = new Set<string>();
+  private readonly panRight = new THREE.Vector3();
+  private readonly panForward = new THREE.Vector3();
+  private readonly panOffset = new THREE.Vector3();
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -169,7 +170,7 @@ export class IslandRenderer {
     this.camera.lookAt(0, 0.5, 0);
 
     this.controls = new OrbitControls(this.camera, canvas);
-    this.controls.enablePan = false;
+    this.controls.enablePan = true;
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.075;
     this.controls.minPolarAngle = 0.52;
@@ -177,6 +178,10 @@ export class IslandRenderer {
     this.controls.minZoom = 0.64;
     this.controls.maxZoom = 2.25;
     this.controls.target.set(0, 0.45, 0);
+    this.controls.cursor.copy(this.controls.target);
+    this.controls.maxTargetRadius = GRID_SIZE * CELL_SIZE * 0.5;
+    this.controls.screenSpacePanning = false;
+    this.controls.panSpeed = 0.8;
     this.controls.zoomToCursor = true;
 
     this.scene.background = new THREE.Color(0x91d8d2);
@@ -584,14 +589,26 @@ export class IslandRenderer {
     const index = cellIndex(x, z, this.world.width);
     const position = this.cellPosition(x, z, this.world);
     const existing = this.intent?.seeds.find((seed) => seed.x === x && seed.z === z);
-    const generatedKind = roleBuildingKind(this.world.roles[index] as CellRole);
-    const displayTool = tool === 'erase' ? tool : existing?.kind ?? generatedKind ?? tool;
+    const displayTool = tool === 'erase' ? tool : existing?.kind ?? tool;
     const displayRotation = existing?.rotation ?? rotation;
-    const civicMarket = displayTool === 'market' && (existing ? existing.landmark !== false : generatedKind === undefined);
+    let civicMarket = false;
+    if (displayTool === 'market' && this.intent) {
+      if (existing) {
+        civicMarket = groupBuildings(this.intent.seeds).clusterBySeedId.get(existing.id)?.focal.id === existing.id;
+      } else {
+        const candidate: SemanticSeed = {
+          id: Math.max(0, ...this.intent.seeds.map((seed) => seed.id)) + 1,
+          kind: 'market',
+          x,
+          z,
+          rotation,
+        };
+        civicMarket = groupBuildings([...this.intent.seeds, candidate]).clusterBySeedId.get(candidate.id)?.focal.id === candidate.id;
+      }
+    }
     let ground = this.world.land[index] ? this.world.heights[index] : 0.16;
     const buildingPick = this.visualPlan?.picks.find((pick) => pick.targetCell === index && pick.tag !== 'market-feature-pick');
     if (existing) ground += buildingPick?.sy ?? stackBodyHeight(existing.kind, seedFloors(existing)) + 0.18;
-    else if (generatedKind) ground += buildingPick?.sy ?? 0.96;
     this.cursorGroup.position.set(position.x, ground + 0.06, position.z);
     this.cursorGroup.visible = true;
     const color = valid ? (displayTool === 'erase' ? 0xd85f57 : TOOL_COLORS[displayTool]) : 0xc64e4a;
@@ -600,7 +617,7 @@ export class IslandRenderer {
     this.ghostRoofMaterial.color.setHex(valid && displayTool !== 'erase' ? ROOF_COLORS[['home', 'market', 'harbor', 'tower'].indexOf(displayTool)] : 0xc64e4a);
     this.cursorRing.scale.setScalar(valid ? 1 : 0.88);
 
-    const signature = `${displayTool}-${displayRotation}-${civicMarket ? 'landmark' : 'infill'}`;
+    const signature = `${displayTool}-${displayRotation}-${civicMarket ? 'focal' : 'wing'}`;
     if (signature !== this.ghostSignature) {
       this.ghostSignature = signature;
       this.clearGroup(this.ghostModel);
@@ -611,6 +628,31 @@ export class IslandRenderer {
 
   clearHover(): void {
     this.cursorGroup.visible = false;
+  }
+
+  setPanKey(code: string, active: boolean): void {
+    if (!['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(code)) return;
+    if (active) this.panKeys.add(code);
+    else this.panKeys.delete(code);
+  }
+
+  clearPanKeys(): void {
+    this.panKeys.clear();
+  }
+
+  private updateKeyboardPan(deltaTime: number): void {
+    const horizontal = Number(this.panKeys.has('KeyD')) - Number(this.panKeys.has('KeyA'));
+    const vertical = Number(this.panKeys.has('KeyW')) - Number(this.panKeys.has('KeyS'));
+    if ((horizontal === 0 && vertical === 0) || deltaTime <= 0) return;
+
+    this.camera.updateMatrixWorld();
+    this.panRight.setFromMatrixColumn(this.camera.matrixWorld, 0).setY(0).normalize();
+    this.panForward.crossVectors(this.camera.up, this.panRight).normalize();
+    this.panOffset.copy(this.panRight).multiplyScalar(horizontal).addScaledVector(this.panForward, vertical);
+    if (this.panOffset.lengthSq() > 1) this.panOffset.normalize();
+    this.panOffset.multiplyScalar((6 / this.camera.zoom) * deltaTime);
+    this.camera.position.add(this.panOffset);
+    this.controls.target.add(this.panOffset);
   }
 
   private buildGhost(tool: SeedKind, rotation: number, civicMarket: boolean): void {
@@ -700,6 +742,9 @@ export class IslandRenderer {
 
   private readonly renderFrame = (time: number): void => {
     this.waterMaterial.uniforms.uTime.value = time * 0.001;
+    const deltaTime = this.lastFrameTime === 0 ? 0 : Math.min((time - this.lastFrameTime) / 1000, 0.05);
+    this.lastFrameTime = time;
+    this.updateKeyboardPan(deltaTime);
     this.controls.update();
     this.updateAmbientMotion(time);
     if (this.revealStartedAt > 0) {
@@ -726,6 +771,7 @@ export class IslandRenderer {
 
   dispose(): void {
     cancelAnimationFrame(this.animationFrame);
+    this.clearPanKeys();
     window.removeEventListener('resize', this.resize);
     this.controls.dispose();
     this.renderer.dispose();

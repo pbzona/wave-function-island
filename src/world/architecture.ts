@@ -1,10 +1,9 @@
 import { hashCoordinates, hashUnit } from './random';
-import { districtKindAt, planNeighborhoods, type NeighborhoodPlan } from './neighborhoods';
+import { groupBuildings } from './building-clusters';
 import {
   CellRole,
   TERRAIN_LEVEL_HEIGHT,
   cellIndex,
-  isLandmarkSeed,
   seedFloors,
   type SeedKind,
   type WorldIntent,
@@ -34,7 +33,7 @@ const DIRECTIONS = [
 
 export interface ResolvedStack {
   id: string;
-  source: 'user' | 'infill';
+  seedId: number;
   cell: number;
   x: number;
   z: number;
@@ -43,9 +42,8 @@ export interface ResolvedStack {
   rotation: number;
   componentId: number;
   frontDirection: number;
-  landmark: boolean;
-  districtKind: SeedKind;
-  districtSeedId: number;
+  clusterId: number;
+  isClusterFocal: boolean;
   cliffMask: number;
   terrainInsetMask: number;
   cliffLevels: [number, number, number, number];
@@ -77,7 +75,6 @@ export interface StructureComponent {
 export type ArchitectureMotif =
   | { type: 'balcony'; stack: number; floor: number; direction: number }
   | { type: 'bridge'; from: number; to: number; cell: number; direction: number }
-  | { type: 'arch'; from: number; to: number; cell: number; direction: number }
   | { type: 'courtyard'; cell: number }
   | { type: 'retaining'; stack: number; direction: number }
   | { type: 'flag'; stack: number };
@@ -90,44 +87,34 @@ export interface ArchitecturePlan {
   motifs: ArchitectureMotif[];
 }
 
-function roleKind(role: CellRole): SeedKind | undefined {
-  if (role === CellRole.Home) return 'home';
-  if (role === CellRole.Shop) return 'market';
-  if (role === CellRole.Warehouse) return 'harbor';
-  return undefined;
-}
-
-function resolveStacks(world: WorldSnapshot, intent: WorldIntent, neighborhoods: NeighborhoodPlan): ResolvedStack[] {
-  const seedByCell = new Map(intent.seeds.map((seed) => [cellIndex(seed.x, seed.z, world.width), seed]));
+function resolveStacks(world: WorldSnapshot, intent: WorldIntent): ResolvedStack[] {
+  const groups = groupBuildings(intent.seeds);
   const stacks: ResolvedStack[] = [];
-  for (let z = 0; z < world.height; z += 1) {
-    for (let x = 0; x < world.width; x += 1) {
-      const cell = cellIndex(x, z, world.width);
-      if (!world.land[cell] || world.terrainLevels[cell] > 0) continue;
-      const seed = seedByCell.get(cell);
-      const kind = seed?.kind ?? roleKind(world.roles[cell] as CellRole);
-      if (!kind) continue;
-      const source = seed ? 'user' : 'infill';
-      const districtKind = seed && isLandmarkSeed(seed) ? seed.kind : districtKindAt(neighborhoods, cell) ?? kind;
-      stacks.push({
-        id: seed ? `user:${seed.id}` : `infill:${cell}`,
-        source,
-        cell,
-        x,
-        z,
-        kind,
-        floors: seed ? seedFloors(seed) : 1,
-        rotation: seed?.rotation ?? Math.floor(hashUnit(x, z, world.worldSeed ^ 0x52b7) * 4),
-        componentId: -1,
-        frontDirection: -1,
-        landmark: Boolean(seed && seed.landmark !== false),
-        districtKind,
-        districtSeedId: seed && isLandmarkSeed(seed) ? seed.id : neighborhoods.ownerByCell[cell],
-        cliffMask: 0,
-        terrainInsetMask: 0,
-        cliffLevels: [0, 0, 0, 0],
-      });
-    }
+  const ordered = [...intent.seeds].sort(
+    (a, b) => cellIndex(a.x, a.z, world.width) - cellIndex(b.x, b.z, world.width) || a.id - b.id,
+  );
+  for (const seed of ordered) {
+    if (seed.x < 0 || seed.z < 0 || seed.x >= world.width || seed.z >= world.height) continue;
+    const cell = cellIndex(seed.x, seed.z, world.width);
+    if (!world.land[cell] || world.terrainLevels[cell] > 0) continue;
+    const cluster = groups.clusterBySeedId.get(seed.id);
+    stacks.push({
+      id: `user:${seed.id}`,
+      seedId: seed.id,
+      cell,
+      x: seed.x,
+      z: seed.z,
+      kind: seed.kind,
+      floors: seedFloors(seed),
+      rotation: seed.rotation,
+      componentId: -1,
+      frontDirection: -1,
+      clusterId: cluster?.id ?? seed.id,
+      isClusterFocal: cluster?.focal.id === seed.id,
+      cliffMask: 0,
+      terrainInsetMask: 0,
+      cliffLevels: [0, 0, 0, 0],
+    });
   }
   return stacks;
 }
@@ -159,7 +146,7 @@ function buildComponents(stacks: ResolvedStack[], width: number): StructureCompo
   return components.sort((a, b) => a.id - b.id);
 }
 
-function buildWalls(world: WorldSnapshot, stacks: ResolvedStack[], neighborhoods: NeighborhoodPlan): WallFace[] {
+function buildWalls(world: WorldSnapshot, stacks: ResolvedStack[]): WallFace[] {
   const width = world.width;
   const stackByCell = new Map(stacks.map((stack, index) => [stack.cell, index]));
   const walls: WallFace[] = [];
@@ -184,20 +171,6 @@ function buildWalls(world: WorldSnapshot, stacks: ResolvedStack[], neighborhoods
         || world.routeMask[neighborCell]
       ) pathDirections.push(directionIndex);
     }
-    const diagonalCliffs = [
-      { x: 1, z: 1, edges: [0, 1] },
-      { x: 1, z: -1, edges: [1, 2] },
-      { x: -1, z: -1, edges: [2, 3] },
-      { x: -1, z: 1, edges: [3, 0] },
-    ] as const;
-    for (const diagonal of diagonalCliffs) {
-      const nx = stack.x + diagonal.x;
-      const nz = stack.z + diagonal.z;
-      if (nx < 0 || nz < 0 || nx >= world.width || nz >= world.height) continue;
-      const neighborCell = cellIndex(nx, nz, width);
-      if (!world.land[neighborCell] || world.terrainLevels[neighborCell] <= world.terrainLevels[stack.cell]) continue;
-      for (const edge of diagonal.edges) stack.terrainInsetMask |= 1 << edge;
-    }
     for (let floor = 0; floor < stack.floors; floor += 1) {
       for (let directionIndex = 0; directionIndex < DIRECTIONS.length; directionIndex += 1) {
         if (stack.cliffLevels[directionIndex] * TERRAIN_LEVEL_HEIGHT > floor * BUILDING_FLOOR_HEIGHT + 0.2) continue;
@@ -209,18 +182,15 @@ function buildWalls(world: WorldSnapshot, stacks: ResolvedStack[], neighborhoods
         if (floor === 0) exposedGroundDirections.push(directionIndex);
       }
     }
-    const plannedFront = neighborhoods.frontageByCell[stack.cell];
-    stack.frontDirection = exposedGroundDirections.includes(plannedFront)
-      ? plannedFront
-      : pathDirections.find((direction) => exposedGroundDirections.includes(direction))
-        ?? (exposedGroundDirections.includes(stack.rotation) ? stack.rotation : exposedGroundDirections[0] ?? stack.rotation);
+    stack.frontDirection = pathDirections.find((direction) => exposedGroundDirections.includes(direction))
+      ?? (exposedGroundDirections.includes(stack.rotation) ? stack.rotation : exposedGroundDirections[0] ?? stack.rotation);
   }
   return walls;
 }
 
 function shouldJoinRoof(a: ResolvedStack, b: ResolvedStack, worldSeed: number): boolean {
   if (a.kind === 'tower' || b.kind === 'tower' || a.floors !== b.floors) return false;
-  if ((a.landmark && a.kind === 'market') || (b.landmark && b.kind === 'market')) return false;
+  if ((a.isClusterFocal && a.kind === 'market') || (b.isClusterFocal && b.kind === 'market')) return false;
   if (a.kind === b.kind) return true;
   const minimum = Math.min(a.cell, b.cell);
   const maximum = Math.max(a.cell, b.cell);
@@ -348,15 +318,11 @@ function buildMotifs(
     balconyStacks.add(wall.stack);
   }
 
-  const flagCandidates = new Map<number, number[]>();
   const occupiedSpanCells = new Set<number>();
+  const bridgedStacks = new Set<number>();
   for (let stackIndex = 0; stackIndex < stacks.length; stackIndex += 1) {
     const stack = stacks[stackIndex];
-    if (stack.landmark && stack.kind === 'tower') {
-      const candidates = flagCandidates.get(stack.componentId) ?? [];
-      candidates.push(stackIndex);
-      flagCandidates.set(stack.componentId, candidates);
-    }
+    if (stack.kind === 'tower' && stack.isClusterFocal) motifs.push({ type: 'flag', stack: stackIndex });
     for (const directionIndex of [0, 1]) {
       const direction = DIRECTIONS[directionIndex];
       const middleX = stack.x + direction.x;
@@ -380,27 +346,24 @@ function buildMotifs(
       if (occupiedSpanCells.has(middleCell)) continue;
       const role = world.roles[middleCell] as CellRole;
       if (role !== CellRole.Path && role !== CellRole.Plaza) continue;
-      if (stack.floors >= 2 && stacks[farIndex].floors >= 2) {
+      const bridgeVariation = hashUnit(
+        Math.min(stack.cell, farCell),
+        Math.max(stack.cell, farCell),
+        world.worldSeed ^ 0x62c7,
+      );
+      if (
+        stack.floors >= 2
+        && stacks[farIndex].floors >= 2
+        && !bridgedStacks.has(stackIndex)
+        && !bridgedStacks.has(farIndex)
+        && bridgeVariation > 0.68
+      ) {
         motifs.push({ type: 'bridge', from: stackIndex, to: farIndex, cell: middleCell, direction: directionIndex });
         occupiedSpanCells.add(middleCell);
-      } else if (
-        role === CellRole.Path
-        && stack.districtKind === stacks[farIndex].districtKind
-        && (stack.kind === 'home' || stack.kind === 'market')
-        && (stacks[farIndex].kind === 'home' || stacks[farIndex].kind === 'market')
-      ) {
-        motifs.push({ type: 'arch', from: stackIndex, to: farIndex, cell: middleCell, direction: directionIndex });
-        occupiedSpanCells.add(middleCell);
+        bridgedStacks.add(stackIndex);
+        bridgedStacks.add(farIndex);
       }
     }
-  }
-
-  for (const candidates of flagCandidates.values()) {
-    candidates.sort((a, b) => {
-      const towerPriority = Number(stacks[b].kind === 'tower') - Number(stacks[a].kind === 'tower');
-      return towerPriority || stacks[b].floors - stacks[a].floors || stacks[a].cell - stacks[b].cell;
-    });
-    motifs.push({ type: 'flag', stack: candidates[0] });
   }
 
   for (let z = 1; z < world.height - 1; z += 1) {
@@ -420,23 +383,10 @@ function buildMotifs(
 export function compileArchitecture(
   world: WorldSnapshot,
   intent: WorldIntent,
-  neighborhoodPlan?: NeighborhoodPlan,
 ): ArchitecturePlan {
-  const neighborhoods = neighborhoodPlan ?? planNeighborhoods({
-    width: world.width,
-    height: world.height,
-    worldSeed: world.worldSeed,
-    land: world.land,
-    terrainLevels: world.terrainLevels,
-    terrain: world.terrain,
-    routeMask: world.routeMask,
-    harborAccessMask: world.harborAccessMask,
-    seeds: intent.seeds,
-    suppressedInfill: intent.suppressedInfill,
-  });
-  const stacks = resolveStacks(world, intent, neighborhoods);
+  const stacks = resolveStacks(world, intent);
   const components = buildComponents(stacks, world.width);
-  const walls = buildWalls(world, stacks, neighborhoods);
+  const walls = buildWalls(world, stacks);
   const roofs = buildRoofs(stacks, components, world.width, world.worldSeed);
   const motifs = buildMotifs(world, stacks, walls);
   return { stacks, walls, roofs, components, motifs };
@@ -450,17 +400,17 @@ export function architectureHash(plan: ArchitecturePlan): number {
     hash = Math.imul(
       hash
         ^ kindCode[stack.kind]
-        ^ (kindCode[stack.districtKind] << 4)
+        ^ (stack.clusterId << 4)
         ^ (stack.rotation << 8)
         ^ ((stack.frontDirection + 1) << 12)
         ^ (stack.cliffMask << 16)
         ^ (stack.terrainInsetMask << 20)
-        ^ (stack.landmark ? 0x40000000 : 0),
+        ^ (stack.isClusterFocal ? 0x40000000 : 0),
       16777619,
     ) >>> 0;
     hash = Math.imul(
       hash
-        ^ hashCoordinates(stack.districtSeedId, stack.source === 'user' ? 1 : 2, 0x71ac),
+        ^ hashCoordinates(stack.clusterId, stack.seedId, 0x71ac),
       16777619,
     ) >>> 0;
     for (const level of stack.cliffLevels) hash = Math.imul(hash ^ level, 16777619) >>> 0;

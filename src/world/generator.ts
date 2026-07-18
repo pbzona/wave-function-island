@@ -7,7 +7,6 @@ import {
   TERRAIN_LEVEL_HEIGHT,
   TerrainType,
   cellIndex,
-  isLandmarkSeed,
   type SeedKind,
   type SemanticSeed,
   type WorldIntent,
@@ -413,7 +412,7 @@ function applyHarborCarving(
   height: number,
 ): void {
   for (const seed of seeds) {
-    if (seed.kind !== 'harbor' || !isLandmarkSeed(seed)) continue;
+    if (seed.kind !== 'harbor') continue;
     const direction = DIRECTIONS[seed.rotation % DIRECTIONS.length];
     for (let z = Math.max(0, seed.z - 3); z <= Math.min(height - 1, seed.z + 3); z += 1) {
       for (let x = Math.max(0, seed.x - 3); x <= Math.min(width - 1, seed.x + 3); x += 1) {
@@ -514,7 +513,7 @@ function ensureHarborOceanAccess(
 ): void {
   const seedCells = new Set(seeds.map((seed) => cellIndex(seed.x, seed.z, width)));
   for (const harbor of seeds) {
-    if (harbor.kind !== 'harbor' || !isLandmarkSeed(harbor)) continue;
+    if (harbor.kind !== 'harbor') continue;
     const direction = DIRECTIONS[harbor.rotation % DIRECTIONS.length];
     const frontX = harbor.x + direction.x;
     const frontZ = harbor.z + direction.z;
@@ -593,8 +592,7 @@ function sameSeed(a: SemanticSeed | undefined, b: SemanticSeed | undefined): boo
     && a.kind === b.kind
     && a.x === b.x
     && a.z === b.z
-    && a.rotation === b.rotation
-    && isLandmarkSeed(a) === isLandmarkSeed(b),
+    && a.rotation === b.rotation,
   );
 }
 
@@ -613,7 +611,7 @@ function previousHarborsAreRetained(intent: WorldIntent, previousIntent?: WorldI
   if (!previousIntent) return false;
   const currentById = new Map(intent.seeds.map((seed) => [seed.id, seed]));
   return previousIntent.seeds
-    .filter((seed) => seed.kind === 'harbor' && isLandmarkSeed(seed))
+    .filter((seed) => seed.kind === 'harbor')
     .every((seed) => sameSeed(seed, currentById.get(seed.id)));
 }
 
@@ -651,21 +649,6 @@ function createChangedMask(
     for (let z = minimumZ; z <= maximumZ; z += 1) {
       for (let x = minimumX; x <= maximumX; x += 1) {
         if (Math.hypot(x - seed.x, z - seed.z) <= radius) changed[cellIndex(x, z, GRID_SIZE)] = 1;
-      }
-    }
-  }
-
-  const previousSuppressed = new Set(previousIntent?.suppressedInfill ?? []);
-  const currentSuppressed = new Set(intent.suppressedInfill ?? []);
-  for (const index of new Set([...previousSuppressed, ...currentSuppressed])) {
-    if (previousSuppressed.has(index) === currentSuppressed.has(index)) continue;
-    const x = index % GRID_SIZE;
-    const z = Math.floor(index / GRID_SIZE);
-    for (let dz = -2; dz <= 2; dz += 1) {
-      for (let dx = -2; dx <= 2; dx += 1) {
-        const nx = x + dx;
-        const nz = z + dz;
-        if (nx >= 0 && nz >= 0 && nx < GRID_SIZE && nz < GRID_SIZE) changed[cellIndex(nx, nz, GRID_SIZE)] = 1;
       }
     }
   }
@@ -746,7 +729,6 @@ function calculateInfluences(
     for (let x = 0; x < width; x += 1) {
       const index = cellIndex(x, z, width);
       for (const seed of seeds) {
-        if (!isLandmarkSeed(seed)) continue;
         const profile = SEED_PROFILES[seed.kind];
         const influence = smoothFalloff(Math.hypot(x - seed.x, z - seed.z), profile.radius + 0.9);
         influences.density[index] += profile.density * influence;
@@ -775,8 +757,7 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
   const height = GRID_SIZE;
   const count = width * height;
   const center = { x: Math.floor(width / 2), z: Math.floor(height / 2) };
-  const landmarkSeeds = intent.seeds.filter(isLandmarkSeed);
-  const routePlan = buildRoutePlan(landmarkSeeds, center, intent.worldSeed);
+  const routePlan = buildRoutePlan(intent.seeds, center, intent.worldSeed);
   const terrainRoutePoints = routePlan.points;
 
   const baseLand = new Uint8Array(count);
@@ -796,7 +777,6 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
       let score = baseScore;
 
       for (const seed of intent.seeds) {
-        if (!isLandmarkSeed(seed)) continue;
         const profile = SEED_PROFILES[seed.kind];
         const direction = DIRECTIONS[seed.rotation % DIRECTIONS.length];
         const centerShift = seed.kind === 'harbor' ? 0.8 : 0;
@@ -816,7 +796,7 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
   }
 
   const blockedTerrainCells = new Set(intent.seeds.map((seed) => cellIndex(seed.x, seed.z, width)));
-  for (const seed of landmarkSeeds) {
+  for (const seed of intent.seeds) {
     if (seed.kind !== 'harbor') continue;
     const direction = DIRECTIONS[seed.rotation % DIRECTIONS.length];
     const perpendicular = { x: -direction.z, z: direction.x };
@@ -828,10 +808,13 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
       }
     }
   }
-  const terrainLevels = generateTerrainLevels(baseLand, blockedTerrainCells, width, height, intent.worldSeed);
-  if (canReusePrevious(intent, previousWorld, previousIntent)) {
+  const reusablePrevious = canReusePrevious(intent, previousWorld, previousIntent) ? previousWorld : undefined;
+  const terrainLevels = reusablePrevious
+    ? reusablePrevious.terrainLevels.slice()
+    : generateTerrainLevels(baseLand, blockedTerrainCells, width, height, intent.worldSeed);
+  if (reusablePrevious) {
     for (let index = 0; index < count; index += 1) {
-      if (previousWorld.land[index] && !previousWorld.harborAccessMask[index]) land[index] = 1;
+      if (reusablePrevious.land[index] && !reusablePrevious.harborAccessMask[index]) land[index] = 1;
     }
   }
   for (const seed of intent.seeds) land[cellIndex(seed.x, seed.z, width)] = 1;
@@ -882,7 +865,6 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
     routeMask,
     harborAccessMask,
     seeds: intent.seeds,
-    suppressedInfill: intent.suppressedInfill,
   };
   const candidateNeighborhoods = planNeighborhoods(neighborhoodInput);
   let previousNeighborhoods: NeighborhoodPlan | undefined;
@@ -897,7 +879,6 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
       routeMask: previousWorld.routeMask,
       harborAccessMask: previousWorld.harborAccessMask,
       seeds: previousIntent.seeds,
-      suppressedInfill: previousIntent.suppressedInfill,
     });
   }
   const changedMask = createChangedMask(
@@ -920,7 +901,6 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
     routeMask,
     harborAccessMask,
     seeds: intent.seeds,
-    suppressedInfill: intent.suppressedInfill,
   });
   const settlement = solveSettlement({
     width,
@@ -933,7 +913,6 @@ export function generateWorld(intent: WorldIntent, previousWorld?: WorldSnapshot
     seeds: intent.seeds,
     influences,
     neighborhoods,
-    suppressedInfill: intent.suppressedInfill,
     mutableMask: changedMask,
     fixedRoles: reusePrevious ? previousWorld.roles : undefined,
   });

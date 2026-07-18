@@ -14,13 +14,11 @@ export interface SemanticSeed {
   z: number;
   rotation: number;
   floors?: number;
-  landmark?: boolean;
 }
 
 export interface WorldIntent {
   worldSeed: number;
   seeds: SemanticSeed[];
-  suppressedInfill?: number[];
 }
 
 export enum TerrainType {
@@ -116,12 +114,8 @@ export function seedFloors(seed: SemanticSeed): number {
   return seed.floors ?? 1;
 }
 
-export function isLandmarkSeed(seed: SemanticSeed): boolean {
-  return seed.landmark !== false;
-}
-
 export function seedRole(seed: SemanticSeed): CellRole {
-  if (seed.kind === 'market') return isLandmarkSeed(seed) ? CellRole.Plaza : CellRole.Shop;
+  if (seed.kind === 'market') return CellRole.Plaza;
   if (seed.kind === 'harbor') return CellRole.Warehouse;
   if (seed.kind === 'tower') return CellRole.Rock;
   return CellRole.Home;

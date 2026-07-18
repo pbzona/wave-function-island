@@ -7,7 +7,7 @@ world seed + building intent
         -> island footprint and stacked terrain
         -> semantic influence fields
         -> harbor and route invariants
-        -> landmark neighborhood plan
+        -> building-cluster neighborhood plan
         -> local settlement-role collapse
         -> resolved building stacks
         -> walls, roofs, and architectural motifs
@@ -24,11 +24,10 @@ The authoritative input is a `WorldIntent`:
 interface WorldIntent {
   worldSeed: number;
   seeds: SemanticSeed[];
-  suppressedInfill?: number[];
 }
 ```
 
-A semantic seed records a user-controlled building stack: its cell, type, orientation, floor count, and whether it is a landmark. Landmarks affect their neighborhood. Promoted infill buildings are persistent and editable, but do not emit new terrain or harbor influence.
+A semantic seed records a player-controlled building stack: its cell, type, orientation, and floor count. It is the only authoritative source of buildings; generated settlement roles can never become architecture.
 
 Everything else is derived. `WorldSnapshot` contains compact typed arrays for land, terrain levels, surface roles, paths, harbor access, and the cells changed by the latest edit. The architecture compiler then derives connected structures, walls, roofs, and motifs from that snapshot and the intent.
 
@@ -61,7 +60,7 @@ base score = 4.25
 
 Cells above zero become the initial island. This creates a roughly circular shape whose edge is broken up by deterministic noise.
 
-Each landmark then contributes a compact support kernel. A home adds a small patch of gentle land, a market adds a slightly broader patch, and so on. Planned routes also add narrow support so a new outcrop remains connected to the existing island.
+Each building then contributes a compact support kernel. A home adds a small patch of gentle land, a market adds a slightly broader patch, and so on. Planned routes also add narrow support so a new outcrop remains connected to the existing island.
 
 The support kernels use a smooth radial falloff. Their radii are deliberately small so placement feels additive rather than like a global reroll.
 
@@ -80,19 +79,21 @@ The terrain-piece algorithm:
 
 One terrain level is exactly one horizontal grid cell high. A cell at level 2 therefore represents two stacked terrain blocks, not an arbitrary floating height.
 
-Raised cells are currently natural terrain. Buildings, generated infill, and paths remain on level 0, but buildings may sit directly beside a visible cliff. Cliff-backed architecture suppresses obstructed facade modules, chooses an accessible frontage, insets its body and roof, and adds a retaining course. Raised cells may resolve to open ground, trees, or rocks.
+Raised cells are currently natural terrain. Buildings and paths remain on level 0, but buildings may sit directly beside a visible cliff. Cliff-backed architecture suppresses obstructed facade modules, chooses an accessible frontage, insets its body and roof, and adds a retaining course. Raised cells may resolve to open ground, trees, or rocks.
 
 The terrain renderer emits top faces for every revealed cell but emits vertical faces only when a neighbor is lower. Equal-height contiguous cells therefore read as one piece. Tall sides are split into one band per grid level.
 
-Land discovery is monotonic. Once a placement reveals a land cell, later generation starts with the union of its candidate land and all previously revealed land. Deleting the landmark may remove buildings and change local roles, but it cannot collapse the coastline or a latent cliff that has already appeared. Undo still restores the exact earlier snapshot.
+Land discovery is monotonic. Once a placement reveals a land cell, later generation starts with the union of its candidate land and all previously revealed land. Deleting the building may change local roles, but it cannot collapse the coastline or a latent cliff that has already appeared. Undo still restores the exact earlier snapshot.
+
+The complete latent terrain-level map is created with the initial island snapshot and then reused byte-for-byte for every incremental edit. Buildings may reveal existing cliffs, but adding or removing a building can never reroll, relocate, or flatten terrain pieces elsewhere.
 
 ## 3. Semantic Influence Fields
 
-Landmarks emit several independent scalar fields:
+Buildings emit several independent scalar fields:
 
-- Density encourages homes.
-- Civic influence encourages plazas and shops.
-- Harbor influence encourages warehouses and docks.
+- Density opens space and lightly favors gardens.
+- Civic influence encourages paths and plazas.
+- Harbor profiles shape waterfront terrain while explicit frontages place docks.
 - Rock influence encourages sparse rocky ground.
 - Green influence encourages gardens and trees.
 - Path influence encourages circulation.
@@ -103,7 +104,7 @@ Floor count does not amplify these fields. Raising a home from one to five floor
 
 ## 4. Harbor Ocean Access
 
-A harbor has a hard invariant: the water cell in front of its pier must connect to boundary-connected ocean.
+Every harbor building has a hard invariant: the water cell in its facing direction must connect to boundary-connected ocean. Compatible adjacent frontages may render one shared pier, but access remains guaranteed for every member.
 
 The generator first carves a short water-facing mouth. It then flood-fills water inward from the edge of the grid to identify the current ocean component.
 
@@ -118,9 +119,9 @@ Only the required cells are carved. The mouth and carved channel are added to `h
 
 This is an example of why the project is hybrid. A local collapse algorithm cannot reliably guarantee ocean connectivity; graph search can.
 
-## 5. Landmark Routes
+## 5. Building Routes
 
-Landmarks connect to earlier landmarks or the island center. A market may request two connections because it is intended to act as a small circulation hub.
+Buildings connect to earlier placements or the island center. A market may request two connections because it is intended to act as a small circulation hub.
 
 An initial Manhattan route helps grow connecting land. Once terrain and harbor channels are final, the route is rebuilt across level-zero land. Raised plateaus and water are excluded.
 
@@ -130,24 +131,25 @@ Route cells become hard path constraints for settlement-role generation.
 
 Every generated snapshot includes a `changedMask`. The mask is built from:
 
-- Added, removed, or moved landmark influence radii
+- Added, removed, or moved building influence radii
 - Changed land and terrain cells
 - Changed routes
 - Changed harbor access cells
-- Suppressed generated infill
 - A one-cell solver halo
 
 Before settlement roles are resolved, terrain and role values outside this mask are copied from the explicit previous snapshot supplied to the worker.
 
 Those cells become fixed boundary constraints. The result is a hard behavior guarantee: an edit may change its patch, a necessary route, or a harbor channel, but it cannot silently reroll the other side of town.
 
-Candidate land is also merged with previously revealed land before these masks are applied. This makes exploration persistent even when the landmark that originally exposed an outcrop is later deleted.
+Candidate land is also merged with previously revealed land before these masks are applied. This makes exploration persistent even when the building that originally exposed an outcrop is later deleted.
 
 Floor-only edits bypass world generation entirely and reuse the same snapshot.
 
 ## 7. Neighborhood Planning and Settlement Collapse
 
-Before collapse, a deterministic neighborhood planner assigns nearby cells to landmark districts. Each Home, Market, and Harbor can claim at most one frontage-aware building slot; Markets also claim up to two square cells. Towers instead organize rocks and greenery. Buildings are not sampled as ambient filler outside those plans.
+Before collapse, a pure grouping pass finds cardinally connected buildings of the same type. These semantic clusters are separate from mixed-type structural components. Each cluster has a geometry-centered focal member on its exposed boundary; harbor clusters are additionally split into contiguous, same-facing waterfront runs.
+
+The neighborhood planner allocates context once per cluster rather than once per click. Context grows by one unit for each started group of three members, capped at four units. Home clusters receive gardens, Markets receive pairs of square cells and market props, Towers receive rocks and groves, and each harbor frontage receives its own slowly scaling dock budget.
 
 A small weighted, tiled wave function collapse implementation then chooses compatible semantic roles such as:
 
@@ -155,12 +157,9 @@ A small weighted, tiled wave function collapse implementation then chooses compa
 - Garden or trees
 - Rock
 - Path or plaza
-- Home
-- Shop
-- Warehouse
 - Dock
 
-Each mutable cell starts with a bit mask of possible roles. Physical facts remove impossible states: docks require a coast, raised terrain excludes buildings, routes force paths or planned market squares, and user-controlled stacks reserve their real semantic roles.
+Each mutable cell starts with a bit mask of possible roles. Physical facts remove impossible states: raised terrain excludes buildings, routes force paths or planned market squares, and player stacks reserve their real semantic roles. Unseeded cells categorically exclude building labels, and docks can appear only in explicit harbor directives.
 
 Each remaining state has a weight calculated from the influence fields. The solver repeatedly:
 
@@ -175,20 +174,15 @@ The solver is intentionally permissive. `Open` is a broadly compatible fallback,
 
 The implementation is in [`src/world/wfc.ts`](../src/world/wfc.ts).
 
-## 8. Persistent and Generated Building Stacks
+## 8. Player-Placed Building Stacks
 
-The architecture compiler resolves two sources into one occupancy map:
+The architecture compiler builds its occupancy map by iterating `WorldIntent.seeds` directly. World roles never create buildings, even if a malformed or reused snapshot contains a stray Home, Shop, or Warehouse label.
 
-- User stacks have persistent IDs, types, orientations, and floor counts.
-- Generated home, shop, and warehouse roles become one-floor infill stacks with cell-derived IDs.
-
-Clicking generated infill promotes it into a persistent stack and adds a floor. Once promoted, its selected tool is ignored on subsequent clicks; it keeps its existing type. Erasing removes one floor at a time. Removing the final promoted floor suppresses infill at that cell so it does not immediately return.
-
-Normal buildings support five floors. Towers support seven.
+Clicking an existing stack adds a floor while preserving its type. Erasing removes one floor at a time, then removes the seed entirely. Normal buildings support five floors. Towers support seven.
 
 ## 9. Connected Structures and Shared Walls
 
-The architecture compiler builds cardinally connected components from all resolved stacks, including mixed types.
+The architecture compiler builds cardinally connected components from all player stacks, including mixed types.
 
 Every stack occupies a sequence of aligned vertical intervals:
 
@@ -202,7 +196,7 @@ For every floor and cardinal edge, the compiler checks the neighboring stack. If
 
 This is why a two-floor house next to a one-floor market produces a continuous ground-floor mass with one exposed upper story instead of two overlapping standalone houses.
 
-Buildings draw from coherent district palettes while stable cell hashes provide controlled variation. Building type remains visible through roof families, civic arcades, striped shop cloth, loading doors, tower galleries, and other facade details.
+Buildings draw from coherent semantic-cluster palettes while stable hashes provide controlled variation. Building type remains visible through roof families, civic arcades, merchant cloth, loading doors, tower galleries, and other facade details.
 
 ## 10. Roof Decomposition
 
@@ -217,9 +211,9 @@ Each orthogonal roof group is partitioned into rectangles:
 3. Choose the largest area, with deterministic tie-breaking.
 4. Claim those cells and repeat.
 
-Long rectangles receive gables along their long axis. Landmark Markets retain an independent civic hip roof and lantern even when attached, while generated Shops can compose with nearby merchant fabric. Every roof is constrained to slightly inside the exact cells it owns, which prevents eaves from crossing into taller walls, neighboring roof sections, or cliffs. Irregular L- and T-shaped footprints naturally become several touching roof sections.
+Long rectangles receive gables along their long axis. A Market cluster's shape-centered focal member retains the civic hip roof and lantern, while the remaining player-placed markets compose into merchant wings. Every roof is constrained to slightly inside the exact cells it owns, which prevents eaves from crossing into taller walls, neighboring roof sections, or cliffs. Irregular L- and T-shaped footprints naturally become several touching roof sections.
 
-Gable dimensions are expressed in world axes first, then swapped into local geometry axes before a quarter-turn. This detail matters because Three.js applies non-uniform scale before rotation; rotating an already elongated mesh would otherwise make a long roof extend perpendicular to its building. Bridge roofs use the same transform and terminate inside the gap between their two supporting facades.
+Gable dimensions are expressed in world axes first, then swapped into local geometry axes before a quarter-turn. This detail matters because Three.js applies non-uniform scale before rotation; rotating an already elongated mesh would otherwise make a long roof extend perpendicular to its building. Bridge roofs use the same transform and extend slightly into both supporting facades.
 
 Adding an adjacent cell may recompose the whole connected building roof, but architecture outside that building remains unchanged.
 
@@ -230,11 +224,10 @@ The pure compiler and its tests are in [`src/world/architecture.ts`](../src/worl
 A final deterministic motif pass adds details only when their structural preconditions are present:
 
 - Upper exposed home and market walls may receive a balcony.
-- Tower landmarks receive one animated pennant; Markets use a lantern and hanging sign instead.
+- Each Tower cluster receives one animated pennant; each Market cluster uses one focal lantern and hanging sign instead.
 - Empty cells enclosed by buildings on at least three sides become planted, furnished courtyards.
-- Two buildings at least two floors tall may bridge across a one-cell path or plaza.
-- Compatible low buildings may form a walk-through arch across a one-cell path.
-- Landmark harbors receive piers, pilings, and a working hoist.
+- A sparse subset of buildings at least two floors tall may bridge across a one-cell path or plaza. Single-story buildings never receive connectors.
+- Each compatible harbor frontage receives one centered pier, pilings, and a working hoist.
 
 These are derived decorations. They never mutate world intent or feed back into terrain generation.
 
@@ -257,7 +250,7 @@ Invisible instanced boxes cover building stacks for picking. The raycaster compa
 
 History entries store intent, the next stable entity ID, and the exact generated world snapshot. Undo and redo restore those snapshots directly.
 
-When a ground-floor landmark edit needs generation, the main thread sends both the new intent and the explicit previous snapshot to the module worker. The worker has no hidden canonical history. This matters after undo and branching: generation always starts from the world the user can currently see.
+When a ground-floor building edit needs generation, the main thread sends both the new intent and the explicit previous snapshot to the module worker. The worker has no hidden canonical history. This matters after undo and branching: generation always starts from the world the user can currently see.
 
 ## Invariants Covered by Tests
 
@@ -265,24 +258,27 @@ The automated tests assert that:
 
 - Multiple raised terrain pieces are deterministic, contiguous, separated, supported, unbuildable, and free of one-cell passages or diagonal pinches.
 - Buildings remain on level ground but may compose safely against cliff faces.
-- Revealed land and cliffs remain after landmark deletion.
+- Revealed land and cliffs remain after building deletion.
 - Routes never cross raised terrain or water.
 - Every harbor retains ocean access.
 - Cells outside a dirty patch remain byte-identical.
 - Undo restores prior snapshots exactly, while a new deletion action preserves discovered land.
 - Floor edits do not alter terrain, routes, roles, or harbor masks.
-- Promoted infill emits no landmark influence.
+- Every architecture stack and building role corresponds to player intent.
+- Cardinal same-type clusters, shape-centered focal members, and directional harbor frontages are deterministic.
 - Shared walls are omitted.
 - Taller neighbors expose only unmatched upper walls.
 - Roof rectangles cover every stack top exactly once.
-- Landmark neighborhood plans bound generated buildings and preserve route-facing frontage.
-- Markets emit civic halls, arcades, lanterns, bounded square props, and owner-aware pick volumes.
-- Bridge, arch, courtyard, retaining, and environmental motifs require the expected geometry.
+- Cluster neighborhood plans scale context slowly without generating buildings.
+- Market clusters emit one civic hall, arcade, and lantern with bounded square props and owner-aware pick volumes.
+- Compatible harbor frontages share piers and dock budgets while every member retains ocean access.
+- Sparse upper bridges, courtyards, retaining walls, and environmental motifs require the expected geometry.
 
 ## Code Map
 
 - [`src/world/generator.ts`](../src/world/generator.ts): terrain, influence, routes, harbor repair, dirty masks
-- [`src/world/neighborhoods.ts`](../src/world/neighborhoods.ts): district ownership, frontage, and bounded infill directives
+- [`src/world/building-clusters.ts`](../src/world/building-clusters.ts): semantic clusters, focal members, and harbor frontage runs
+- [`src/world/neighborhoods.ts`](../src/world/neighborhoods.ts): cluster ownership, frontage, and bounded context directives
 - [`src/world/wfc.ts`](../src/world/wfc.ts): local settlement-role collapse
 - [`src/world/architecture.ts`](../src/world/architecture.ts): stacks, components, facades, roofs, motifs
 - [`src/world/random.ts`](../src/world/random.ts): deterministic hash-based randomness
